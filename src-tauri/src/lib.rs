@@ -17,7 +17,7 @@ mod share;
 mod store;
 mod watch;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -141,6 +141,8 @@ struct Shelf {
     items: Vec<ShelfItem>,
     /// Banner `data:` URLs keyed by [`game_key`], once per game; games without one are left out.
     banners: HashMap<String, String>,
+    /// Minutes played keyed by [`game_key`], for the games shown that their launcher records it for.
+    playtimes: HashMap<String, u32>,
 }
 
 /// An unlocked achievement as listed in the trophy picker. Icons are fetched separately.
@@ -169,6 +171,8 @@ struct PickerData {
     /// Banner URLs (templates, for GOG) from the launchers' files, keyed by [`game_key`],
     /// passed back to `get_banner`.
     covers: HashMap<String, String>,
+    /// Minutes played keyed by [`game_key`], for the listed games that their launcher records it for.
+    playtimes: HashMap<String, u32>,
 }
 
 struct Unlocked {
@@ -178,6 +182,8 @@ struct Unlocked {
     names: HashMap<String, String>,
     /// Banner URLs (templates, for GOG) the launchers' files name, keyed by [`game_key`].
     covers: HashMap<String, String>,
+    /// Minutes played, keyed by [`game_key`], from the launchers that record it.
+    playtimes: HashMap<String, u32>,
     launchers: Vec<Source>,
 }
 
@@ -188,6 +194,7 @@ async fn load_unlocked(data_dir: PathBuf) -> Result<Unlocked, String> {
             achievements: Vec::new(),
             names: HashMap::new(),
             covers: HashMap::new(),
+            playtimes: HashMap::new(),
             launchers: Vec::new(),
         };
         if let Ok(paths) = SteamPaths::locate() {
@@ -195,6 +202,8 @@ async fn load_unlocked(data_dir: PathBuf) -> Result<Unlocked, String> {
             unlocked.achievements.extend(steam::stats::load_all(&paths));
             let names = steam::names::installed_names(&paths);
             unlocked.names.extend(names.into_iter().map(|(id, name)| (game_key(Source::Steam, &id.to_string()), name)));
+            let playtimes = steam::playtime::load(&paths);
+            unlocked.playtimes.extend(playtimes.into_iter().map(|(id, minutes)| (game_key(Source::Steam, &id.to_string()), minutes)));
         }
         if let Ok(gog) = GogPaths::locate() {
             unlocked.launchers.push(Source::Gog);
@@ -209,6 +218,10 @@ async fn load_unlocked(data_dir: PathBuf) -> Result<Unlocked, String> {
             match gog.banners() {
                 Ok(banners) => unlocked.covers.extend(banners),
                 Err(e) => eprintln!("achievement-shelf: cannot read GOG game banners: {e}"),
+            }
+            match gog.playtimes() {
+                Ok(playtimes) => unlocked.playtimes.extend(playtimes),
+                Err(e) => eprintln!("achievement-shelf: cannot read GOG play time: {e}"),
             }
         }
         if let Ok(ubisoft) = UbisoftPaths::locate() {
@@ -233,12 +246,14 @@ async fn load_unlocked(data_dir: PathBuf) -> Result<Unlocked, String> {
             unlocked.achievements.extend(xbox.load_all());
             unlocked.names.extend(xbox.names());
             unlocked.covers.extend(xbox.banners());
+            unlocked.playtimes.extend(xbox.playtimes());
         }
         if let Some(epic) = Epic::locate(&data_dir) {
             unlocked.launchers.push(Source::Epic);
             unlocked.achievements.extend(epic.load_all());
             unlocked.names.extend(epic.names());
             unlocked.covers.extend(epic.banners());
+            unlocked.playtimes.extend(epic.playtimes());
         }
         if unlocked.launchers.is_empty() {
             return Err("No supported launcher found".to_string());
@@ -382,7 +397,7 @@ async fn get_shelf(state: State<'_, AppState>) -> Result<Shelf, String> {
         )
     };
 
-    let Unlocked { achievements: mut recent, names, covers, .. } = load_unlocked(state.data_dir.clone()).await?;
+    let Unlocked { achievements: mut recent, names, covers, mut playtimes, .. } = load_unlocked(state.data_dir.clone()).await?;
     // Each level keeps the trophies and order the user chose. Ones no longer found on disk are
     // skipped, and ones past what a level holds are not shown.
     let found: Vec<Vec<Achievement>> = trophy_levels
@@ -398,6 +413,8 @@ async fn get_shelf(state: State<'_, AppState>) -> Result<Shelf, String> {
     let shown: Vec<&Achievement> = recent.iter().chain(&trophies).collect();
     resolve_names(&state, names, &shown).await;
     let banners = banners(&state, &covers, &shown).await;
+    let shown_games: HashSet<String> = shown.iter().map(|a| a.game_key()).collect();
+    playtimes.retain(|key, _| shown_games.contains(key));
     state.rarity.fill(&state.client, &mut recent).await;
     state.rarity.fill(&state.client, &mut trophies).await;
     let mut trophies = shelf_items(&state, trophies).await.into_iter();
@@ -410,13 +427,16 @@ async fn get_shelf(state: State<'_, AppState>) -> Result<Shelf, String> {
         trophy_full,
         items: shelf_items(&state, recent).await,
         banners,
+        playtimes,
     })
 }
 
 /// Every unlocked achievement, newest first, for the trophy picker.
 #[tauri::command]
 async fn get_unlocked(state: State<'_, AppState>) -> Result<PickerData, String> {
-    let Unlocked { mut achievements, names, launchers, covers } = load_unlocked(state.data_dir.clone()).await?;
+    let Unlocked { mut achievements, names, launchers, covers, mut playtimes } = load_unlocked(state.data_dir.clone()).await?;
+    let listed_games: HashSet<String> = achievements.iter().map(Achievement::game_key).collect();
+    playtimes.retain(|key, _| listed_games.contains(key));
     resolve_names(&state, names, &achievements.iter().collect::<Vec<_>>()).await;
     state.rarity.fill(&state.client, &mut achievements).await;
     let items = achievements
@@ -433,6 +453,7 @@ async fn get_unlocked(state: State<'_, AppState>) -> Result<PickerData, String> 
         trophies: settings.trophy_levels,
         items,
         covers,
+        playtimes,
     })
 }
 

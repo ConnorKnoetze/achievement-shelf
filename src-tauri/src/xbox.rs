@@ -42,6 +42,11 @@ const USER_AUTH_URL: &str = "https://user.auth.xboxlive.com/user/authenticate";
 const XSTS_URL: &str = "https://xsts.auth.xboxlive.com/xsts/authorize";
 const TITLEHUB: &str = "https://titlehub.xboxlive.com";
 const ACHIEVEMENTS: &str = "https://achievements.xboxlive.com";
+const USERSTATS_BATCH: &str = "https://userstats.xboxlive.com/batch";
+/// Titles asked about in one play-time request.
+const PLAYTIME_CHUNK: usize = 50;
+/// Play time changes every minute of play; asking less often keeps the shelf from redrawing as much.
+const PLAYTIME_STALE_SECS: u64 = 15 * 60;
 /// Achievement and game art is served from these.
 pub const IMAGE_HOSTS: &[&str] = &["https://images-eds-ssl.xboxlive.com/", "https://store-images.s-microsoft.com/"];
 const CREDENTIAL: &str = "xbox";
@@ -97,6 +102,12 @@ struct Cache {
     xuid: String,
     /// Keyed by title id.
     games: BTreeMap<String, Game>,
+    /// Minutes played, keyed by title id, fetched apart from the achievements.
+    #[serde(default)]
+    minutes: BTreeMap<String, u32>,
+    /// When `minutes` was last fetched.
+    #[serde(default)]
+    minutes_at: u64,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -157,6 +168,11 @@ impl Xbox {
     pub fn banners(&self) -> HashMap<String, String> {
         let games = self.cache.games.iter().filter(|(_, game)| !game.banner.is_empty());
         games.map(|(id, game)| (game_key(Source::Xbox, id), game.banner.clone())).collect()
+    }
+
+    /// Minutes played, keyed by [`game_key`].
+    pub fn playtimes(&self) -> HashMap<String, u32> {
+        self.cache.minutes.iter().map(|(id, &minutes)| (game_key(Source::Xbox, id), minutes)).collect()
     }
 }
 
@@ -466,8 +482,12 @@ async fn renew(client: &reqwest::Client, account: &mut Account) -> Result<Sessio
 
 /// One Xbox Live GET.
 async fn xbl_get(client: &reqwest::Client, session: &Session, url: &str, contract: &str) -> Result<Value, ApiError> {
-    let response = client
-        .get(url)
+    xbl_send(client.get(url), session, contract).await
+}
+
+/// One Xbox Live request.
+async fn xbl_send(request: reqwest::RequestBuilder, session: &Session, contract: &str) -> Result<Value, ApiError> {
+    let response = request
         .header("Authorization", session.header())
         .header("x-xbl-contract-version", contract)
         .header("Accept", "application/json")
@@ -491,6 +511,32 @@ async fn xbl_get(client: &reqwest::Client, session: &Session, url: &str, contrac
 async fn title_history(client: &reqwest::Client, session: &Session) -> Result<Vec<Title>, ApiError> {
     let url = format!("{TITLEHUB}/users/xuid({})/titles/titlehistory/decoration/achievement,image?maxItems=1000", session.xuid);
     Ok(parse_titles(&xbl_get(client, session, &url, "2").await?))
+}
+
+/// Minutes played of each title in `title_ids` that Xbox Live keeps the stat for, keyed by
+/// title id.
+async fn minutes_played(client: &reqwest::Client, session: &Session, title_ids: &[String]) -> Result<BTreeMap<String, u32>, ApiError> {
+    let mut minutes = BTreeMap::new();
+    for chunk in title_ids.chunks(PLAYTIME_CHUNK) {
+        let stats: Vec<Value> = chunk.iter().map(|id| json!({ "name": "MinutesPlayed", "titleid": id })).collect();
+        let body = json!({ "arrangebyfield": "xuid", "xuids": [session.xuid], "stats": stats });
+        let payload = xbl_send(client.post(USERSTATS_BATCH).json(&body), session, "2").await?;
+        minutes.extend(parse_minutes(&payload));
+    }
+    Ok(minutes)
+}
+
+fn parse_minutes(payload: &Value) -> BTreeMap<String, u32> {
+    let lists = payload["statlistscollection"].as_array().map(Vec::as_slice).unwrap_or_default();
+    lists
+        .iter()
+        .flat_map(|list| list["stats"].as_array().map(Vec::as_slice).unwrap_or_default())
+        .filter(|stat| text(&stat["name"]).eq_ignore_ascii_case("MinutesPlayed"))
+        .filter_map(|stat| {
+            let minutes = u32::try_from(number(&stat["value"])).ok().filter(|&m| m > 0)?;
+            Some((number(&stat["titleid"]).to_string(), minutes)).filter(|(id, _)| id != "0")
+        })
+        .collect()
 }
 
 /// Every achievement of a title, locked ones too, following the service's pages.
@@ -689,7 +735,7 @@ async fn sync(client: &reqwest::Client, data_dir: &Path, session: &Session) -> O
     let path = cache_path(data_dir);
     let mut cache: Cache = store::load(&path);
     if cache.xuid != session.xuid {
-        cache = Cache { version: CACHE_VERSION, xuid: session.xuid.clone(), games: BTreeMap::new() };
+        cache = Cache { version: CACHE_VERSION, xuid: session.xuid.clone(), ..Cache::default() };
     }
     let before = cache.clone();
     if cache.version != CACHE_VERSION {
@@ -701,6 +747,17 @@ async fn sync(client: &reqwest::Client, data_dir: &Path, session: &Session) -> O
         Err(error) => return Outcome { changed: false, error: Some(error) },
     };
     let mut error = None;
+    if now().saturating_sub(cache.minutes_at) >= PLAYTIME_STALE_SECS {
+        let title_ids: Vec<String> = titles.iter().map(|title| title.id.clone()).collect();
+        match minutes_played(client, session, &title_ids).await {
+            Ok(minutes) => {
+                cache.minutes = minutes;
+                cache.minutes_at = now();
+            }
+            Err(e @ (ApiError::RateLimited(_) | ApiError::Expired)) => return Outcome { changed: false, error: Some(e) },
+            Err(e) => eprintln!("achievement-shelf: cannot fetch Xbox play time: {e}"),
+        }
+    }
     for title in titles {
         let fresh = cache.games.get(&title.id).is_some_and(|g| {
             g.fingerprint == title.fingerprint && now().saturating_sub(g.fetched_at) < STALE_AFTER_SECS
@@ -722,11 +779,12 @@ async fn sync(client: &reqwest::Client, data_dir: &Path, session: &Session) -> O
         }
         std::thread::sleep(FETCH_DELAY);
     }
-    // Any change shows: a refetch can bring new icons or names without new unlocks.
-    let changed = cache != before;
-    if changed {
+    if cache != before {
         store::save(&path, &cache);
     }
+    // Any change shows: a refetch can bring new icons or names without new unlocks. A new
+    // play-time fetch time alone does not.
+    let changed = Cache { minutes_at: before.minutes_at, ..cache.clone() } != before;
     Outcome { changed, error }
 }
 
@@ -891,5 +949,16 @@ mod tests {
         assert!(!is_image_url("https://evil.example/image"));
         assert!(!is_image_url("https://images-eds-ssl.xboxlive.com.evil.example/x"));
         assert!(!is_image_url("https://store-images.s-microsoft.com/a b"));
+    }
+
+    #[test]
+    fn reads_minutes_played_per_title() {
+        let payload = json!({ "statlistscollection": [{ "arrangebyfield": "xuid", "stats": [
+            { "name": "MinutesPlayed", "titleid": "1915865634", "type": "Integer", "value": "4862" },
+            { "name": "MinutesPlayed", "titleid": "219630713", "type": "Integer", "value": "0" },
+            { "name": "MinutesPlayed", "titleid": "1144039928", "type": "Integer" },
+            { "name": "Other", "titleid": "42", "value": "7" }
+        ] }] });
+        assert_eq!(parse_minutes(&payload), BTreeMap::from([("1915865634".to_string(), 4862)]));
     }
 }

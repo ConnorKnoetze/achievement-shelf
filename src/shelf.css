@@ -579,6 +579,14 @@ body {
   height: 28px;
 }
 
+/* The slab's platinum strip, printed across the foot of the certificate's icon. */
+.cert-icon .platinum-band {
+  right: 2px;
+  bottom: 2px;
+  left: 2px;
+  border-radius: 0 0 2px 2px;
+}
+
 .cert-heading {
   min-width: 0;
   padding-bottom: 1px;
@@ -604,8 +612,8 @@ body {
 }
 
 /* The foot of the certificate, below a hairline: the grade on the left, printed as a small foil
-   chip beside the share of players, and the platinum chip on the right. Only the chips are foil;
-   the figures are printed straight onto the black stock. */
+   chip beside the share of players, and the game's play time on the right, when its launcher
+   records it. Only the chip is foil; the figures are printed straight onto the black stock. */
 .cert-foot {
   display: flex;
   align-items: center;
@@ -616,6 +624,7 @@ body {
 }
 
 .cert-grade {
+  flex: none;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -661,8 +670,24 @@ body {
   color: #6c737b;
 }
 
-.cert-platinum {
+/* Printed like the share of players: the figure in light text, then a muted "played" note, which
+   drops under the figure when a long grade leaves no room beside it. */
+.cert-playtime {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: 2px 4px;
+  min-width: 0;
   margin-left: auto;
+  text-align: right;
+  font-family: var(--grade-face);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1;
+  text-transform: uppercase;
+  color: #eef0f2;
+  font-variant-numeric: tabular-nums;
 }
 
 /* The image made when an achievement is dragged off the shelf to share it: the slab standing on

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { dropPlace, findPlace, moveTo, type LevelGeometry } from "./levels";
+import { formatDuration } from "./playtime";
 import { platinumLabel, rarityTier } from "./rarity";
 import { pngBase64, renderCanvas, rgbaBase64 } from "./share";
 
@@ -33,6 +34,8 @@ interface Shelf {
   items: ShelfItem[];
   /** Banner `data:` URLs keyed by game (see `gameKeyOf`); games without one are left out. */
   banners: Record<string, string>;
+  /** Minutes played keyed by game (see `gameKeyOf`); games whose launcher doesn't record it are left out. */
+  playtimes: Record<string, number>;
 }
 
 const shelvesEl = document.getElementById("shelves") as HTMLDivElement;
@@ -40,6 +43,7 @@ const tooltipEl = document.getElementById("tooltip") as HTMLDivElement;
 
 let knownKeys: Set<string> | null = null;
 let banners: Record<string, string> = {};
+let playtimes: Record<string, number> = {};
 
 /** Matches `game_key` in src-tauri/src/achievement.rs. */
 const gameKeyOf = (item: ShelfItem) => `${item.source}:${item.gameId}`;
@@ -112,6 +116,15 @@ function certificateGrade(item: ShelfItem): HTMLElement {
   return label;
 }
 
+/** The game's play time printed like the share of players, or `null` when its launcher doesn't record it. */
+function certificatePlaytime(item: ShelfItem): HTMLElement | null {
+  const minutes = playtimes[gameKeyOf(item)];
+  if (!minutes) return null;
+  const stat = el("div", "cert-playtime", formatDuration(minutes));
+  stat.append(el("span", "cert-grade-note", "played"));
+  return stat;
+}
+
 /** The certificate's contents, and whether it has a banner. */
 function certificate(item: ShelfItem): { children: HTMLElement[]; hasBanner: boolean } {
   const children: HTMLElement[] = [];
@@ -127,13 +140,16 @@ function certificate(item: ShelfItem): { children: HTMLElement[]; hasBanner: boo
     el("div", "cert-title", item.title || item.apiName),
     el("div", "cert-meta", `${item.gameName} · ${formatDate(item.unlockedAt)}`),
   );
+  const icon = iconInsert(item, "cert-icon", "");
+  if (item.platinum) icon.append(platinumLabel("platinum-band"));
   const head = el("div", "cert-head");
-  head.append(iconInsert(item, "cert-icon", ""), heading);
+  head.append(icon, heading);
   children.push(head);
   if (item.description) children.push(el("p", "cert-desc", item.description));
   const foot = el("div", "cert-foot");
   foot.append(certificateGrade(item));
-  if (item.platinum) foot.append(platinumLabel("grade cert-grade cert-platinum"));
+  const playtime = certificatePlaytime(item);
+  if (playtime) foot.append(playtime);
   children.push(foot);
   return { children, hasBanner: Boolean(banner) };
 }
@@ -995,6 +1011,7 @@ let oldestShown = -Infinity;
 
 function renderShelf(shelf: Shelf) {
   banners = shelf.banners;
+  playtimes = shelf.playtimes;
   perRow = shelf.perRow;
   trophyFull = shelf.trophyFull;
   document.documentElement.style.setProperty("--per-row", String(perRow));

@@ -32,6 +32,7 @@ const LAUNCHER_CLIENT_ID: &str = "34a02cf8f4414e29b15921876da36f9a";
 const LAUNCHER_BASIC: &str = "MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y=";
 const TOKEN_URL: &str = "https://account-public-service-prod03.ol.epicgames.com/account/api/oauth/token";
 const LIBRARY_URL: &str = "https://library-service.live.use1a.on.epicgames.com/library/api/public/items";
+const PLAYTIME_URL: &str = "https://library-service.live.use1a.on.epicgames.com/library/api/public/playtime/account";
 const CATALOG_URL: &str = "https://catalog-public-service-prod06.ol.epicgames.com/catalog/api/shared/namespace";
 /// Cookies the store sets once it has a player session, such as after its profile page opens.
 const STORE_SESSION_COOKIES: &[&str] = &["EPIC_EG1", "storeTokenExpires", "bearerTokenHash"];
@@ -87,6 +88,9 @@ struct Cache {
     games: BTreeMap<String, Game>,
     /// Namespaces found to have no achievements, with when, so they aren't asked about each sync.
     without: BTreeMap<String, u64>,
+    /// Minutes played, keyed by namespace.
+    #[serde(default)]
+    minutes: BTreeMap<String, u32>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -148,6 +152,11 @@ impl Epic {
     pub fn banners(&self) -> HashMap<String, String> {
         let games = self.cache.games.iter().filter(|(_, game)| !game.banner.is_empty());
         games.map(|(id, game)| (game_key(Source::Epic, id), game.banner.clone())).collect()
+    }
+
+    /// Minutes played, keyed by [`game_key`].
+    pub fn playtimes(&self) -> HashMap<String, u32> {
+        self.cache.minutes.iter().map(|(id, &minutes)| (game_key(Source::Epic, id), minutes)).collect()
     }
 }
 
@@ -278,6 +287,8 @@ struct LibraryGame {
     /// The catalog item, for the title and artwork.
     item_id: String,
     name: String,
+    /// The apps (artifacts) in the namespace, which play time is counted against.
+    app_names: Vec<String>,
 }
 
 /// The account's games, one per namespace.
@@ -302,7 +313,11 @@ async fn library(client: &reqwest::Client, access_token: &str) -> Result<Vec<Lib
             }
             let name = [text(&record["sandboxName"]), text(&record["appName"])].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
             let item_id = text(&record["catalogItemId"]);
-            games.entry(namespace.clone()).or_insert(LibraryGame { namespace, item_id, name });
+            let app_name = text(&record["appName"]);
+            let game = games.entry(namespace.clone()).or_insert(LibraryGame { namespace, item_id, name, app_names: Vec::new() });
+            if !app_name.is_empty() && !game.app_names.contains(&app_name) {
+                game.app_names.push(app_name);
+            }
         }
         let next = text(&page["responseMetadata"]["nextCursor"]);
         if next.is_empty() || next == cursor {
@@ -311,6 +326,35 @@ async fn library(client: &reqwest::Client, access_token: &str) -> Result<Vec<Lib
         cursor = next;
     }
     Ok(games.into_values().collect())
+}
+
+/// Minutes played per namespace in `games`, adding up the namespace's apps.
+async fn playtimes(client: &reqwest::Client, access_token: &str, account_id: &str, games: &[LibraryGame]) -> Result<BTreeMap<String, u32>, String> {
+    let response = client
+        .get(format!("{PLAYTIME_URL}/{account_id}/all"))
+        .bearer_auth(access_token)
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("Epic's play time answered {}", response.status()));
+    }
+    let records: Value = response.json().await.map_err(|e| e.without_url().to_string())?;
+    Ok(parse_playtimes(&records, games))
+}
+
+fn parse_playtimes(records: &Value, games: &[LibraryGame]) -> BTreeMap<String, u32> {
+    let namespace_of: HashMap<&str, &str> =
+        games.iter().flat_map(|g| g.app_names.iter().map(|app| (app.as_str(), g.namespace.as_str()))).collect();
+    let mut minutes: BTreeMap<String, u32> = BTreeMap::new();
+    for record in records.as_array().map(Vec::as_slice).unwrap_or_default() {
+        let Some(namespace) = namespace_of.get(text(&record["artifactId"]).as_str()) else { continue };
+        let seconds = record["totalTime"].as_u64().unwrap_or(0);
+        let total = minutes.entry(namespace.to_string()).or_default();
+        *total = total.saturating_add(u32::try_from(seconds / 60).unwrap_or(u32::MAX));
+    }
+    minutes.retain(|_, &mut m| m > 0);
+    minutes
 }
 
 /// Wide store art, best first, for a game's banner.
@@ -589,6 +633,10 @@ async fn sync(app: &AppHandle, client: &reqwest::Client, data_dir: &Path, accoun
         cache = Cache { account_id: account.account_id.clone(), ..Cache::default() };
     }
     let before = cache.clone();
+    match playtimes(client, &access_token, &account.account_id, &games).await {
+        Ok(minutes) => cache.minutes = minutes,
+        Err(e) => eprintln!("achievement-shelf: Epic: cannot read play time: {e}"),
+    }
     let fresh = |at: u64| now().saturating_sub(at) < SCHEMA_STALE_SECS;
     let stale: Vec<&LibraryGame> = games
         .iter()
@@ -1009,5 +1057,23 @@ mod tests {
         assert!(is_image_url("https://download.epicgames.com/a.png"));
         assert!(!is_image_url("http://cdn1.epicgames.com/a.png"));
         assert!(!is_image_url("https://epicgames.com.evil.example/a.png"));
+    }
+
+    #[test]
+    fn play_time_adds_up_each_namespaces_apps() {
+        let game = |namespace: &str, apps: &[&str]| LibraryGame {
+            namespace: namespace.into(),
+            item_id: String::new(),
+            name: String::new(),
+            app_names: apps.iter().map(|a| a.to_string()).collect(),
+        };
+        let games = [game("ns1", &["Sugar", "SugarDemo"]), game("ns2", &["Never"])];
+        let records = json!([
+            { "accountId": "x", "artifactId": "Sugar", "totalTime": 7260 },
+            { "accountId": "x", "artifactId": "SugarDemo", "totalTime": 125 },
+            { "accountId": "x", "artifactId": "Never", "totalTime": 30 },
+            { "accountId": "x", "artifactId": "Unknown", "totalTime": 9000 }
+        ]);
+        assert_eq!(parse_playtimes(&records, &games), BTreeMap::from([("ns1".to_string(), 123)]));
     }
 }

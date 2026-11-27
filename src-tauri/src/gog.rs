@@ -64,6 +64,12 @@ impl GogPaths {
         banners(&self.open()?).map_err(|e| e.to_string())
     }
 
+    /// Minutes the active user has played each game with unlocked achievements, keyed by
+    /// [`game_key`]. Games never played are left out.
+    pub fn playtimes(&self) -> Result<HashMap<String, u32>, String> {
+        playtimes(&self.open()?).map_err(|e| e.to_string())
+    }
+
     /// Changes whenever an achievement is unlocked. Galaxy writes to the database for many
     /// other reasons, so the watcher compares this instead of reacting to every write.
     pub fn fingerprint(&self) -> Option<String> {
@@ -199,6 +205,19 @@ fn banners(conn: &Connection) -> rusqlite::Result<HashMap<String, String>> {
     Ok(banners)
 }
 
+fn playtimes(conn: &Connection) -> rusqlite::Result<HashMap<String, u32>> {
+    let Some(user) = active_user(conn)? else {
+        return Ok(HashMap::new());
+    };
+    let mut stmt = conn.prepare(
+        "SELECT releaseKey, minutesInGame FROM GameTimes
+         WHERE userId = ?1 AND minutesInGame > 0
+           AND releaseKey IN (SELECT gameReleaseKey FROM UserAchievements WHERE isUnlocked = 1 AND userId = ?1)",
+    )?;
+    let rows = stmt.query_map([user], |row| Ok((game_key(Source::Gog, &row.get::<_, String>(0)?), row.get::<_, u32>(1)?)))?;
+    rows.collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,6 +238,7 @@ mod tests {
              CREATE TABLE GamePieceTypes(id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL);
              CREATE TABLE GamePieces(releaseKey TEXT NOT NULL, gamePieceTypeId INTEGER NOT NULL, userId INT64,
                  value TEXT NOT NULL, languageId INTEGER);
+             CREATE TABLE GameTimes(userId INT64 NOT NULL, releaseKey TEXT NOT NULL, minutesInGame INTEGER NOT NULL);
 
              INSERT INTO Users VALUES (55);
              INSERT INTO Languages(id, name, code) VALUES (12, 'German', 'de-DE'), (16, 'English', 'en-US');
@@ -243,7 +263,8 @@ mod tests {
                  ('gog_1', 2, NULL, '{\"title\":\"Cyberpunk 2077\"}', NULL),
                  ('gog_2', 2, NULL, '{\"title\":\"No unlocks\"}', NULL),
                  ('gog_1', 3, NULL, '{\"horizontalCover\":\"https://images.gog-statics.com/5a51d9_{formatter}.png\",\"logo\":\"x.png\"}', NULL),
-                 ('gog_2', 3, NULL, '{\"horizontalCover\":\"https://images.gog-statics.com/ffffff_{formatter}.png\"}', NULL);",
+                 ('gog_2', 3, NULL, '{\"horizontalCover\":\"https://images.gog-statics.com/ffffff_{formatter}.png\"}', NULL);
+             INSERT INTO GameTimes VALUES (55, 'gog_1', 3227), (55, 'gog_2', 90), (55, 'gog_3', 0), (77, 'gog_1', 5);",
         )
         .unwrap();
         conn
@@ -303,5 +324,11 @@ mod tests {
         let banners = banners(&galaxy_db()).unwrap();
         assert_eq!(banners.len(), 1);
         assert_eq!(banners["gog:gog_1"], "https://images.gog-statics.com/5a51d9_{formatter}.png");
+    }
+
+    #[test]
+    fn playtimes_are_the_active_users_for_games_with_unlocks() {
+        let playtimes = playtimes(&galaxy_db()).unwrap();
+        assert_eq!(playtimes, HashMap::from([("gog:gog_1".to_string(), 3227)]));
     }
 }

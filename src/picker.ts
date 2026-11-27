@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { dropPlace, findPlace, moveTo, type LevelGeometry, type Place } from "./levels";
+import { formatDuration, formatPlaytime } from "./playtime";
 import { gradeLabel, platinumLabel, rarityTier } from "./rarity";
 
 type Source = "steam" | "gog" | "ubisoft" | "ea" | "retro" | "xbox" | "epic";
@@ -40,6 +41,8 @@ interface PickerData {
   items: PickerItem[];
   /** Banner URLs (templates, for GOG) by game key, handed back to `get_banner`. */
   covers: Record<string, string>;
+  /** Minutes played by game key; games whose launcher doesn't record it are left out. */
+  playtimes: Record<string, number>;
 }
 
 /** The part of the settings view that `change_shelf_rows` returns which the picker uses. */
@@ -148,6 +151,7 @@ let launchers: Source[] = [];
 let items: PickerItem[] = [];
 let itemsByKey = new Map<string, PickerItem>();
 let covers: Record<string, string> = {};
+let playtimes: Record<string, number> = {};
 /** The saved trophies of each level, top first. */
 let trophies: TrophyKey[][] = [];
 /** Trophy levels shown on the shelf. */
@@ -947,8 +951,11 @@ function renderSleeve(game: Game): HTMLButtonElement {
   const filtered = achievementFiltersOn();
   const source = sourceLabel(game.source);
   const meta = filtered ? `${game.matches.length} of ${count} match` : `${count} unlocked`;
-  sleeve.append(art, sticker, el("span", "sleeve-name", game.name), el("span", "sleeve-meta", `${source} · ${meta}`));
-  sleeve.setAttribute("aria-label", `${game.name}, ${source}, ${meta}`);
+  // The sleeve is narrow, so play time shows as a bare duration; the label spells it out.
+  const minutes = playtimes[game.key];
+  const shownMeta = minutes ? `${source} · ${meta} · ${formatDuration(minutes)}` : `${source} · ${meta}`;
+  sleeve.append(art, sticker, el("span", "sleeve-name", game.name), el("span", "sleeve-meta", shownMeta));
+  sleeve.setAttribute("aria-label", `${game.name}, ${source}, ${meta}${minutes ? `, ${formatPlaytime(minutes)}` : ""}`);
   sleeve.addEventListener("click", () => openGameView(game.key));
   return sleeve;
 }
@@ -1113,11 +1120,11 @@ function renderGame(game: Game) {
   void showCover(img, game);
   const onShelf = game.items.filter((i) => chosen.has(keyOf(i))).length;
   const title = el("div", "game-title");
-  const source = sourceLabel(game.source);
-  title.append(
-    el("h2", "", game.name),
-    el("p", "muted", `${source} · ${game.items.length} unlocked${onShelf ? ` · ${onShelf} on the shelf` : ""}`),
-  );
+  const meta = [sourceLabel(game.source), `${game.items.length} unlocked`];
+  const minutes = playtimes[game.key];
+  if (minutes) meta.push(formatPlaytime(minutes));
+  if (onShelf) meta.push(`${onShelf} on the shelf`);
+  title.append(el("h2", "", game.name), el("p", "muted", meta.join(" · ")));
   head.append(back, cover, title);
   layout.append(head);
   const list = sortItems(game.matches.filter((i) => matchesQuery(i, false)));
@@ -1218,6 +1225,7 @@ async function load() {
   items = data.items;
   itemsByKey = new Map(items.map((i) => [keyOf(i), i]));
   covers = data.covers ?? {};
+  playtimes = data.playtimes ?? {};
   trophies = data.trophies;
   chosen = new Set(trophies.flat().map(keyOf));
   // Choosing a trophy also fires an update; only rebuild the list when the achievements changed.
