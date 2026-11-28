@@ -18,6 +18,10 @@ pub enum Source {
     Retro,
     Xbox,
     Epic,
+    Psn,
+    Rpcs3,
+    Shadps4,
+    Xenia,
 }
 
 impl fmt::Display for Source {
@@ -30,6 +34,10 @@ impl fmt::Display for Source {
             Source::Retro => "retro",
             Source::Xbox => "xbox",
             Source::Epic => "epic",
+            Source::Psn => "psn",
+            Source::Rpcs3 => "rpcs3",
+            Source::Shadps4 => "shadps4",
+            Source::Xenia => "xenia",
         })
     }
 }
@@ -44,14 +52,16 @@ pub fn game_key(source: Source, game_id: &str) -> String {
 pub struct Achievement {
     pub source: Source,
     /// Steam app ID, GOG release key such as `gog_1423049311`, Ubisoft product ID, EA master
-    /// title ID, RetroAchievements game ID, Xbox title ID, or Epic namespace.
+    /// title ID, RetroAchievements game ID, Xbox title ID, Epic namespace, PlayStation or emulator
+    /// trophy set ID such as `NPWR20188_00`, or Xbox 360 title ID such as `4D5307E6` (Xenia).
     pub game_id: String,
     pub api_name: String,
     pub title: String,
     pub description: String,
     pub hidden: bool,
-    /// Steam: icon file name on the community CDN. GOG, EA, RetroAchievements, Xbox and Epic: full image
-    /// URL. Ubisoft: the icon's file name inside the game's achievement archive.
+    /// Steam: icon file name on the community CDN. GOG, EA, RetroAchievements, Xbox, Epic and PlayStation: full image
+    /// URL. Ubisoft: the icon's file name inside the game's achievement archive. Emulators: the
+    /// image's name in the emulator's saves.
     pub icon: String,
     pub unlocked_at: u32,
     /// Percentage of players who unlocked it, when the launcher knows.

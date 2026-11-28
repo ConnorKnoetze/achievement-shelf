@@ -1,7 +1,9 @@
 pub mod achievement;
 pub mod ea;
+pub mod emulators;
 pub mod epic;
 pub mod gog;
+pub mod psn;
 pub mod retro;
 pub mod steam;
 pub mod ubisoft;
@@ -9,6 +11,8 @@ pub mod xbox;
 
 mod accounts;
 mod browser;
+mod exophase;
+mod hello;
 mod icons;
 mod processes;
 mod rarity;
@@ -32,8 +36,10 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 use achievement::{game_key, Achievement, Source};
 use ea::EaPaths;
+use emulators::Emulators;
 use epic::Epic;
 use gog::GogPaths;
+use psn::Psn;
 use rarity::RarityCache;
 use retro::Retro;
 use settings::{Settings, Theme, TrophyKey, MAX_LEVELS, MAX_PER_ROW, MAX_SCALE, MIN_PER_ROW, MIN_SCALE};
@@ -100,6 +106,11 @@ struct AppState {
     xbox: xbox::Waker,
     /// Wakes the thread that syncs Epic.
     epic: epic::Waker,
+    /// Wakes the thread that syncs PlayStation.
+    psn: psn::Waker,
+    /// Until when the settings window may show hidden games again, after Windows Hello
+    /// verified the user (`hidden_games`).
+    hidden_unlocked_until: Mutex<Option<Instant>>,
 }
 
 impl AppState {
@@ -152,6 +163,9 @@ struct PickerItem {
     #[serde(flatten)]
     achievement: Achievement,
     game_name: String,
+    /// A trophy from a game the user hid: sent only so the rails can show it, never listed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    hidden: bool,
 }
 
 #[derive(Serialize)]
@@ -167,6 +181,9 @@ struct PickerData {
     can_remove_trophy_row: bool,
     /// Every saved trophy level, top first, including any past `trophy_rows`.
     trophies: Vec<Vec<TrophyKey>>,
+    /// Achievements of games the user hid are left out, apart from those on the trophy shelf.
+    /// Nothing tells whether any game is hidden: only the settings window lists them, after
+    /// Windows Hello.
     items: Vec<PickerItem>,
     /// Banner URLs (templates, for GOG) from the launchers' files, keyed by [`game_key`],
     /// passed back to `get_banner`.
@@ -184,6 +201,8 @@ struct Unlocked {
     covers: HashMap<String, String>,
     /// Minutes played, keyed by [`game_key`], from the launchers that record it.
     playtimes: HashMap<String, u32>,
+    /// Every trophy of each emulator game, as (id, title), keyed by [`game_key`].
+    trophy_lists: HashMap<String, Vec<(String, String)>>,
     launchers: Vec<Source>,
 }
 
@@ -195,8 +214,10 @@ async fn load_unlocked(data_dir: PathBuf) -> Result<Unlocked, String> {
             names: HashMap::new(),
             covers: HashMap::new(),
             playtimes: HashMap::new(),
+            trophy_lists: HashMap::new(),
             launchers: Vec::new(),
         };
+        let mut psn_rarities = HashMap::new();
         if let Ok(paths) = SteamPaths::locate() {
             unlocked.launchers.push(Source::Steam);
             unlocked.achievements.extend(steam::stats::load_all(&paths));
@@ -240,6 +261,7 @@ async fn load_unlocked(data_dir: PathBuf) -> Result<Unlocked, String> {
             unlocked.achievements.extend(retro.load_all());
             unlocked.names.extend(retro.names());
             unlocked.covers.extend(retro.banners());
+            unlocked.playtimes.extend(retro.playtimes());
         }
         if let Some(xbox) = Xbox::locate(&data_dir) {
             unlocked.launchers.push(Source::Xbox);
@@ -254,6 +276,28 @@ async fn load_unlocked(data_dir: PathBuf) -> Result<Unlocked, String> {
             unlocked.names.extend(epic.names());
             unlocked.covers.extend(epic.banners());
             unlocked.playtimes.extend(epic.playtimes());
+        }
+        if let Some(psn) = Psn::locate(&data_dir) {
+            unlocked.launchers.push(Source::Psn);
+            unlocked.achievements.extend(psn.load_all());
+            unlocked.names.extend(psn.names());
+            unlocked.covers.extend(psn.banners());
+            unlocked.playtimes.extend(psn.playtimes());
+            psn_rarities = psn.rarities();
+        }
+        if let Some(emulators) = Emulators::locate(&data_dir) {
+            unlocked.launchers.extend(emulators.sources());
+            let mut trophies = emulators.load_all();
+            // A PlayStation game also on the signed-in account has Sony's own percentage.
+            for a in trophies.iter_mut().filter(|a| matches!(a.source, Source::Rpcs3 | Source::Shadps4)) {
+                let sony = psn_rarities.get(&(a.game_id.clone(), a.api_name.clone())).copied();
+                a.rarity = rarity::lower(a.rarity, sony);
+            }
+            unlocked.achievements.extend(trophies);
+            unlocked.names.extend(emulators.names());
+            unlocked.covers.extend(emulators.banners());
+            unlocked.playtimes.extend(emulators.playtimes());
+            unlocked.trophy_lists = emulators.trophy_lists();
         }
         if unlocked.launchers.is_empty() {
             return Err("No supported launcher found".to_string());
@@ -324,15 +368,23 @@ async fn resolve_names(state: &AppState, local: HashMap<String, String>, achieve
 
 fn game_name(state: &AppState, achievement: &Achievement) -> String {
     let known = state.names.lock().unwrap().get(&achievement.game_key()).cloned();
-    known.unwrap_or_else(|| match achievement.source {
-        Source::Steam => format!("App {}", achievement.game_id),
-        Source::Gog => format!("GOG game {}", achievement.game_id),
-        Source::Ubisoft => format!("Ubisoft game {}", achievement.game_id),
-        Source::Ea => format!("EA game {}", achievement.game_id),
-        Source::Retro => format!("RetroAchievements game {}", achievement.game_id),
-        Source::Xbox => format!("Xbox game {}", achievement.game_id),
+    known.unwrap_or_else(|| fallback_name(achievement.source, &achievement.game_id))
+}
+
+/// What a game is called while its real name is unknown.
+fn fallback_name(source: Source, game_id: &str) -> String {
+    match source {
+        Source::Steam => format!("App {game_id}"),
+        Source::Gog => format!("GOG game {game_id}"),
+        Source::Ubisoft => format!("Ubisoft game {game_id}"),
+        Source::Ea => format!("EA game {game_id}"),
+        Source::Retro => format!("RetroAchievements game {game_id}"),
+        Source::Xbox => format!("Xbox game {game_id}"),
         Source::Epic => "Epic game".to_string(),
-    })
+        Source::Psn => format!("PlayStation game {game_id}"),
+        Source::Rpcs3 | Source::Shadps4 => format!("PlayStation game {game_id}"),
+        Source::Xenia => format!("Xbox 360 game {game_id}"),
+    }
 }
 
 /// Icons fetched at once when building the shelf; most are already cached, but a first load
@@ -397,7 +449,7 @@ async fn get_shelf(state: State<'_, AppState>) -> Result<Shelf, String> {
         )
     };
 
-    let Unlocked { achievements: mut recent, names, covers, mut playtimes, .. } = load_unlocked(state.data_dir.clone()).await?;
+    let Unlocked { achievements: mut recent, names, covers, mut playtimes, trophy_lists, .. } = load_unlocked(state.data_dir.clone()).await?;
     // Each level keeps the trophies and order the user chose. Ones no longer found on disk are
     // skipped, and ones past what a level holds are not shown.
     let found: Vec<Vec<Achievement>> = trophy_levels
@@ -417,6 +469,9 @@ async fn get_shelf(state: State<'_, AppState>) -> Result<Shelf, String> {
     playtimes.retain(|key, _| shown_games.contains(key));
     state.rarity.fill(&state.client, &mut recent).await;
     state.rarity.fill(&state.client, &mut trophies).await;
+    let known_names = state.names.lock().unwrap().clone();
+    state.rarity.fill_emulators(&state.client, &mut recent, &known_names, &trophy_lists).await;
+    state.rarity.fill_emulators(&state.client, &mut trophies, &known_names, &trophy_lists).await;
     let mut trophies = shelf_items(&state, trophies).await.into_iter();
     let trophies = level_sizes.into_iter().map(|size| trophies.by_ref().take(size).collect()).collect();
     Ok(Shelf {
@@ -434,16 +489,26 @@ async fn get_shelf(state: State<'_, AppState>) -> Result<Shelf, String> {
 /// Every unlocked achievement, newest first, for the trophy picker.
 #[tauri::command]
 async fn get_unlocked(state: State<'_, AppState>) -> Result<PickerData, String> {
-    let Unlocked { mut achievements, names, launchers, covers, mut playtimes } = load_unlocked(state.data_dir.clone()).await?;
+    let Unlocked { mut achievements, names, launchers, covers, mut playtimes, trophy_lists } = load_unlocked(state.data_dir.clone()).await?;
     let listed_games: HashSet<String> = achievements.iter().map(Achievement::game_key).collect();
     playtimes.retain(|key, _| listed_games.contains(key));
     resolve_names(&state, names, &achievements.iter().collect::<Vec<_>>()).await;
     state.rarity.fill(&state.client, &mut achievements).await;
+    let known_names = state.names.lock().unwrap().clone();
+    state.rarity.fill_emulators(&state.client, &mut achievements, &known_names, &trophy_lists).await;
+    let settings = state.settings.lock().unwrap().clone();
+    let hidden_games: HashSet<&String> = settings.hidden_games.iter().collect();
+    let trophies: Vec<&TrophyKey> = settings.trophy_levels.iter().flatten().collect();
     let items = achievements
         .into_iter()
-        .map(|achievement| PickerItem { game_name: game_name(&state, &achievement), achievement })
+        .filter_map(|achievement| {
+            let hidden = hidden_games.contains(&achievement.game_key());
+            if hidden && !trophies.iter().any(|key| key.matches(&achievement)) {
+                return None;
+            }
+            Some(PickerItem { game_name: game_name(&state, &achievement), achievement, hidden })
+        })
         .collect();
-    let settings = state.settings.lock().unwrap().clone();
     Ok(PickerData {
         launchers,
         per_row: settings.per_row,
@@ -515,6 +580,98 @@ fn move_trophies(app: AppHandle, state: State<'_, AppState>, levels: Vec<Vec<Tro
     Ok(())
 }
 
+/// Hides a game from the picker. Showing it again takes Windows Hello, in the settings window.
+#[tauri::command]
+fn hide_game(app: AppHandle, state: State<'_, AppState>, game_key: String) {
+    {
+        let mut settings = state.settings.lock().unwrap();
+        settings.set_game_hidden(game_key, true);
+        settings.save(&state.settings_path);
+    }
+    let _ = app.emit(watch::UPDATED_EVENT, ());
+    // A list the settings window is showing lacks this game, so it goes out of sight until the
+    // user verifies again.
+    if state.hidden_unlocked_until.lock().unwrap().take().is_some() {
+        let _ = app.emit(HIDDEN_LOCKED_EVENT, ());
+    }
+}
+
+/// Tells the settings window to put the hidden games out of sight.
+const HIDDEN_LOCKED_EVENT: &str = "hidden-games-locked";
+
+/// How long hidden games can be shown again after Windows Hello, before it is asked again.
+const HIDDEN_UNLOCK_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// A hidden game, as the settings window lists it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HiddenGame {
+    key: String,
+    name: String,
+}
+
+fn hidden_games_view(state: &AppState) -> Vec<HiddenGame> {
+    let keys = state.settings.lock().unwrap().hidden_games.clone();
+    let names = state.names.lock().unwrap();
+    let mut games: Vec<HiddenGame> = keys
+        .into_iter()
+        .map(|key| {
+            let name = names.get(&key).cloned().unwrap_or_else(|| {
+                let (source, game_id) = key.split_once(':').unwrap_or((&key, ""));
+                serde_json::from_value::<Source>(serde_json::Value::String(source.into()))
+                    .map_or_else(|_| key.clone(), |source| fallback_name(source, game_id))
+            });
+            HiddenGame { key, name }
+        })
+        .collect();
+    games.sort_by_key(|game| game.name.to_lowercase());
+    games
+}
+
+/// Whether Windows Hello verified the user recently enough to show hidden games again.
+fn hidden_unlocked(state: &AppState) -> bool {
+    state.hidden_unlocked_until.lock().unwrap().is_some_and(|until| Instant::now() < until)
+}
+
+/// Lists the hidden games once the user verifies with Windows Hello over the settings window.
+#[tauri::command]
+async fn hidden_games(window: WebviewWindow, state: State<'_, AppState>) -> Result<Vec<HiddenGame>, String> {
+    #[cfg(windows)]
+    let handle = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    #[cfg(not(windows))]
+    let handle = 0;
+    let _ = window;
+    tauri::async_runtime::spawn_blocking(move || {
+        hello::verify(handle, "Verify it's you to see the games you hid in Achievement Shelf.")
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    *state.hidden_unlocked_until.lock().unwrap() = Some(Instant::now() + HIDDEN_UNLOCK_FOR);
+    Ok(hidden_games_view(&state))
+}
+
+/// Puts a hidden game back in the picker; only while Windows Hello's verification lasts.
+/// Returns the games still hidden.
+#[tauri::command]
+fn show_hidden_game(app: AppHandle, state: State<'_, AppState>, game_key: String) -> Result<Vec<HiddenGame>, String> {
+    if !hidden_unlocked(&state) {
+        return Err("Verify with Windows Hello again to show hidden games.".into());
+    }
+    {
+        let mut settings = state.settings.lock().unwrap();
+        settings.set_game_hidden(game_key, false);
+        settings.save(&state.settings_path);
+    }
+    let _ = app.emit(watch::UPDATED_EVENT, ());
+    Ok(hidden_games_view(&state))
+}
+
+/// Puts the hidden games out of sight again, so showing them needs Windows Hello once more.
+#[tauri::command]
+fn lock_hidden_games(state: State<'_, AppState>) {
+    *state.hidden_unlocked_until.lock().unwrap() = None;
+}
+
 #[tauri::command]
 fn clear_trophies(app: AppHandle, state: State<'_, AppState>) {
     {
@@ -523,6 +680,14 @@ fn clear_trophies(app: AppHandle, state: State<'_, AppState>) {
         settings.save(&state.settings_path);
     }
     let _ = app.emit(watch::UPDATED_EVENT, ());
+}
+
+/// Opens the trophy picker from the shelf's empty trophy level, as the tray menu's item does.
+/// Async because building a webview inside a synchronous command deadlocks WebView2 on Windows,
+/// leaving the new window blank.
+#[tauri::command]
+async fn open_trophy_picker(app: AppHandle) -> Result<(), String> {
+    open_picker(&app).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1265,6 +1430,32 @@ fn epic_disconnect(app: AppHandle, state: State<'_, AppState>) {
     let _ = app.emit(watch::UPDATED_EVENT, ());
 }
 
+/// The signed-in PlayStation online ID, if any.
+#[tauri::command]
+async fn psn_account() -> Option<String> {
+    tauri::async_runtime::spawn_blocking(psn::online_id).await.ok().flatten()
+}
+
+/// Signs in to PlayStation in a window of the app and starts syncing; returns the online ID.
+#[tauri::command]
+async fn psn_connect(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let name = psn::connect(&app, &state.client, &state.data_dir).await?;
+    state.psn.sync_now();
+    Ok(name)
+}
+
+/// Stops a sign-in by closing its window.
+#[tauri::command]
+fn psn_cancel(app: AppHandle) {
+    psn::cancel_sign_in(&app);
+}
+
+#[tauri::command]
+fn psn_disconnect(app: AppHandle, state: State<'_, AppState>) {
+    psn::disconnect(&app, &state.data_dir);
+    let _ = app.emit(watch::UPDATED_EVENT, ());
+}
+
 #[tauri::command]
 fn set_start_with_windows(app: AppHandle, value: bool) -> Result<SettingsView, String> {
     set_autostart(&app, value)?;
@@ -1278,6 +1469,7 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
             app.state::<AppState>().retro.sync_now();
             app.state::<AppState>().xbox.sync_now();
             app.state::<AppState>().epic.sync_now();
+            app.state::<AppState>().psn.sync_now();
             let _ = app.emit(watch::UPDATED_EVENT, ());
         }
         "choose_trophies" => {
@@ -1636,7 +1828,7 @@ pub fn run() {
                 .ok()
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .unwrap_or_default();
-            let rarity = RarityCache::load(cache_dir.join("rarity.json"));
+            let rarity = RarityCache::load(cache_dir.join("rarity.json"), cache_dir.join("emulator-rarity.json"));
             let client = reqwest::Client::builder()
                 .user_agent("achievement-shelf/0.1")
                 .timeout(Duration::from_secs(10))
@@ -1653,6 +1845,14 @@ pub fn run() {
             let epic = epic::spawn(app.handle().clone(), client.clone(), data_dir.clone(), move || {
                 let _ = handle.emit(watch::UPDATED_EVENT, ());
             });
+            let handle = app.handle().clone();
+            let psn = psn::spawn(app.handle().clone(), client.clone(), data_dir.clone(), move || {
+                let _ = handle.emit(watch::UPDATED_EVENT, ());
+            });
+            let handle = app.handle().clone();
+            emulators::spawn(data_dir.clone(), move || {
+                let _ = handle.emit(watch::UPDATED_EVENT, ());
+            });
             let hit_rect = Arc::new(Mutex::new(None));
 
             // Managed before the window is shown so early front-end calls find the state.
@@ -1667,9 +1867,11 @@ pub fn run() {
                 rarity,
                 hit_rect: hit_rect.clone(),
                 shares: Mutex::default(),
+                hidden_unlocked_until: Mutex::default(),
                 retro,
                 xbox,
                 epic,
+                psn,
             });
             apply_theme(app.handle(), settings.theme);
             let window = app.get_webview_window("main").expect("main window is defined in tauri.conf.json");
@@ -1702,6 +1904,11 @@ pub fn run() {
             set_trophy,
             move_trophies,
             clear_trophies,
+            hide_game,
+            hidden_games,
+            show_hidden_game,
+            lock_hidden_games,
+            open_trophy_picker,
             set_hit_rect,
             prepare_share,
             forget_shares,
@@ -1727,7 +1934,11 @@ pub fn run() {
             epic_account,
             epic_connect,
             epic_cancel,
-            epic_disconnect
+            epic_disconnect,
+            psn_account,
+            psn_connect,
+            psn_cancel,
+            psn_disconnect
         ])
         .run(tauri::generate_context!())
         .expect("error while running Achievement Shelf");

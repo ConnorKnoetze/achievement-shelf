@@ -65,6 +65,11 @@ h1 {
   display: none;
 }
 
+/* A hidden game's name, which may be long. */
+.hidden-game .setting-text {
+  overflow-wrap: anywhere;
+}
+
 /* A sign-in form: its explanation above, then the fields. */
 .account-form {
   flex-direction: column;

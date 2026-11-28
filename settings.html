@@ -181,6 +181,35 @@
           </div>
           <button id="epic-connect" class="btn" type="button">Sign in</button>
         </div>
+        <div id="psn-signed-in" class="setting" hidden>
+          <div class="setting-text">
+            <span class="setting-label">PlayStation</span>
+            <span class="setting-hint">Signed in as <span id="psn-user"></span>. Checks for new trophies every few minutes, or when you choose Refresh.</span>
+          </div>
+          <button id="psn-disconnect" class="btn" type="button">Sign out</button>
+        </div>
+        <div id="psn-signed-out" class="setting" hidden>
+          <div class="setting-text">
+            <span class="setting-label">PlayStation <span class="setting-tag">Experimental</span></span>
+            <span id="psn-hint" class="setting-hint">Signs in the way the PlayStation App does. Sony doesn't support this for other apps and could stop it working at any time.</span>
+          </div>
+          <button id="psn-connect" class="btn" type="button">Sign in</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="group" aria-labelledby="hidden-heading">
+      <div class="group-head">
+        <h2 id="hidden-heading" class="divider-card">Hidden games</h2>
+      </div>
+      <div id="hidden-body" class="group-body divider-rule">
+        <div class="setting">
+          <div class="setting-text">
+            <span class="setting-label">Games hidden from the trophy picker</span>
+            <span id="hidden-hint" class="setting-hint"></span>
+          </div>
+          <button id="hidden-reveal" class="btn" type="button">Show hidden games</button>
+        </div>
       </div>
     </section>
 
@@ -189,7 +218,7 @@
         <div class="setting">
           <div class="setting-text">
             <span class="setting-label" id="reset-label">Reset settings</span>
-            <span class="setting-hint">Every setting back to how it started. Your trophies stay.</span>
+            <span class="setting-hint">Every setting back to how it started. Your trophies and hidden games stay.</span>
           </div>
           <button id="reset" class="btn" type="button" aria-describedby="reset-label">Reset</button>
         </div>

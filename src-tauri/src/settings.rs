@@ -89,6 +89,8 @@ pub struct Settings {
     /// below it can still hold trophies. Levels past `trophy_rows` and trophies past `per_row`
     /// are kept, so removing a row or narrowing the shelf and changing it back restores them.
     pub trophy_levels: Vec<Vec<TrophyKey>>,
+    /// Games the user hid from the picker, by game key (`source:gameId`).
+    pub hidden_games: Vec<String>,
     /// The single list older versions saved, which filled the levels in turn. Moved into
     /// `trophy_levels` on load.
     #[serde(skip_serializing)]
@@ -106,6 +108,7 @@ impl Default for Settings {
             scale: None,
             theme: Theme::default(),
             trophy_levels: Vec::new(),
+            hidden_games: Vec::new(),
             trophies: Vec::new(),
         }
     }
@@ -138,10 +141,22 @@ impl Settings {
         self.per_row = self.per_row.clamp(MIN_PER_ROW, MAX_PER_ROW);
     }
 
-    /// Puts every setting back to its default. The chosen trophies are kept: they are the
-    /// user's collection rather than a setting, and the picker can clear them.
+    /// Puts every setting back to its default. The chosen trophies and hidden games are kept:
+    /// they are the user's collection rather than a setting, and the picker can change them.
     pub fn reset(&mut self) {
-        *self = Self { trophy_levels: std::mem::take(&mut self.trophy_levels), ..Self::default() };
+        *self = Self {
+            trophy_levels: std::mem::take(&mut self.trophy_levels),
+            hidden_games: std::mem::take(&mut self.hidden_games),
+            ..Self::default()
+        };
+    }
+
+    /// Hides a game from the picker, or shows it again. Each game is listed once.
+    pub fn set_game_hidden(&mut self, game_key: String, hidden: bool) {
+        self.hidden_games.retain(|k| *k != game_key);
+        if hidden {
+            self.hidden_games.push(game_key);
+        }
     }
 
     /// Forgets the chosen shelf scale, so the shelf is sized for its display again.
@@ -390,6 +405,7 @@ mod tests {
             scale: Some(2.0),
             theme: Theme::Light,
             trophy_levels: vec![vec![trophy.clone()]],
+            hidden_games: vec!["steam:1".into()],
             trophies: Vec::new(),
         };
         settings.reset();
@@ -397,6 +413,20 @@ mod tests {
         assert_eq!((settings.rows, settings.trophy_rows, settings.per_row), (defaults.rows, defaults.trophy_rows, defaults.per_row));
         assert_eq!((settings.on_top, settings.display, settings.scale, settings.theme), (false, None, None, Theme::default()));
         assert_eq!(settings.trophy_levels, vec![vec![trophy]]);
+        assert_eq!(settings.hidden_games, vec!["steam:1".to_string()]);
+    }
+
+    #[test]
+    fn games_are_hidden_once_and_shown_again() {
+        let mut settings = Settings::default();
+        settings.set_game_hidden("steam:1".into(), true);
+        settings.set_game_hidden("gog:2".into(), true);
+        settings.set_game_hidden("steam:1".into(), true);
+        assert_eq!(settings.hidden_games, vec!["gog:2".to_string(), "steam:1".to_string()]);
+        settings.set_game_hidden("gog:2".into(), false);
+        assert_eq!(settings.hidden_games, vec!["steam:1".to_string()]);
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.hidden_games.is_empty(), "older settings hide nothing");
     }
 
     fn key(name: &str) -> TrophyKey {

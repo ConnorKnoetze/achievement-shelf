@@ -189,15 +189,20 @@ body {
   white-space: nowrap;
 }
 
-/* Shown on the first rail while the shelf is empty, as the shelf's placard is. */
+/* Shown on the first rail while the shelf is empty, on the matte black stock of the shelf's
+   certificate and labels (.tooltip, .add-trophy::after in shelf.css). */
 .rail-placard {
   margin-bottom: -3px;
-  padding: 6px 12px;
-  border-radius: 3px;
-  background: var(--card);
-  color: var(--ink);
+  padding: 7px 12px;
+  border-radius: 6px;
+  background: linear-gradient(to bottom, var(--rail-top) 0 1px, #1d2024 1px, var(--rail-face));
+  color: #eef0f2;
   font-size: 12px;
-  box-shadow: 0 5px 9px -3px rgba(0, 0, 0, 0.5);
+  font-weight: 600;
+  line-height: 1.4;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 10px 24px -4px rgba(0, 0, 0, 0.55);
 }
 
 /* Icons sit in a dark insert, as on the shelf. */
@@ -258,6 +263,19 @@ body {
 .sort {
   position: relative;
   margin-left: auto;
+}
+
+/* With every launcher offered, the launcher bar is wider than a small window: it keeps to the
+   row and scrolls sideways, fading at its edge while more is hidden. */
+#launchers {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+
+#launchers.at-end {
+  mask-image: none;
 }
 
 .chips {
@@ -395,6 +413,22 @@ body {
   color: var(--on-divider);
   transform: translateX(7px);
   box-shadow: 0 3px 6px -2px rgba(0, 0, 0, 0.5);
+}
+
+/* Held, the rail can be scrubbed: the popped-out divider reaches a little further, as the pills
+   swell, and follows the pointer. */
+.divider-tab:not(:disabled) {
+  touch-action: none;
+}
+
+.dividers.pressed .divider-tab.current {
+  transform: translateX(10px);
+}
+
+.dividers.scrubbing,
+.dividers.scrubbing .divider-tab {
+  cursor: grabbing;
+  user-select: none;
 }
 
 .divider-tab:disabled {
@@ -578,6 +612,13 @@ body {
 
 .game-title {
   min-width: 0;
+}
+
+/* Off to the side of the title, as Back is on the other. */
+.hide-game {
+  flex: none;
+  margin-left: auto;
+  padding-left: 12px;
 }
 
 .game-title h2 {
@@ -790,6 +831,13 @@ body {
 
   .filter-row > * {
     flex: none;
+  }
+
+  /* The whole row scrolls here, so the launcher bar needn't scroll on its own. */
+  #launchers {
+    max-width: none;
+    overflow-x: visible;
+    mask-image: none;
   }
 
   .search-field {

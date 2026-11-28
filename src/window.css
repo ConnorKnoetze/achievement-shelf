@@ -346,6 +346,111 @@ h2 {
   color: var(--on-divider);
 }
 
+/* A `.seg` made sliding by seg.ts: the selection is one pill thumb behind the buttons, which
+   glides from one to the next and can be dragged along the track onto another. */
+.seg-live {
+  position: relative;
+  isolation: isolate;
+}
+
+.seg-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  z-index: -1;
+  width: var(--w, 0);
+  transform: translateX(var(--x, 0));
+  border-radius: 999px;
+  background: var(--divider);
+  pointer-events: none;
+}
+
+/* A quick ease-out with no overshoot: overshooting the last button would push the thumb off
+   the end of the track. */
+.seg-thumb.glide {
+  transition:
+    transform 0.38s cubic-bezier(0.2, 0.9, 0.25, 1),
+    width 0.38s cubic-bezier(0.2, 0.9, 0.25, 1),
+    box-shadow 0.2s ease;
+}
+
+.seg-live button[aria-pressed="true"] {
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+}
+
+/* Held, the thumb swells a touch, by a ring rather than a scale so it never widens the track's
+   scrollable area; dragged, it follows the pointer exactly, its size set frame by frame. */
+.seg-live.pressed .seg-thumb {
+  box-shadow: 0 0 0 2px var(--divider);
+}
+
+.seg-live.dragging .seg-thumb {
+  transition: box-shadow 0.2s ease;
+}
+
+/* A button pinned to the start of a scrolling `.seg`: the other buttons and the thumb slide
+   away behind it. It is backed in the window's ground, out over the track's padding, and draws
+   its own pressed pill above that backing, where the thumb can't be seen. */
+.seg-live > .seg-pin {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+}
+
+.seg-live > .seg-pin::before,
+.seg-live > .seg-pin::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+
+.seg-live > .seg-pin::before {
+  inset: -2px 0 -2px -2px;
+  z-index: -2;
+  border-radius: 0 999px 999px 0;
+  background: var(--ground);
+  transition: box-shadow 0.2s;
+}
+
+/* Once buttons have scrolled under it, a soft shadow off its edge lifts it above them. */
+.seg-live.scrolled > .seg-pin::before {
+  box-shadow: 8px 0 10px -8px rgb(0 0 0 / 0.55);
+}
+
+/* A faint wash of the accent sets it apart from the plain buttons beside it. */
+.seg-live > .seg-pin::after {
+  inset: 0;
+  z-index: -1;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--divider) 16%, transparent);
+  transition:
+    background 0.15s,
+    box-shadow 0.2s ease;
+}
+
+.seg-live > .seg-pin[aria-pressed="true"]::after {
+  background: var(--divider);
+}
+
+/* Held on the pinned button, the thumb is hidden behind it and its swell would peek out past
+   the backing's edge, so the pinned button swells its own pill instead. */
+.seg-live.pressed > .seg-pin[aria-pressed="true"]::after {
+  box-shadow: 0 0 0 2px var(--divider);
+}
+
+.seg-live.pressed:has(> .seg-pin[aria-pressed="true"]) .seg-thumb {
+  box-shadow: none;
+}
+
+.seg-live.dragging,
+.seg-live.dragging button {
+  cursor: grabbing;
+  user-select: none;
+}
+
 .seg-count {
   font-family: var(--label-face);
   font-weight: 700;

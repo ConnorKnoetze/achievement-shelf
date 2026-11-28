@@ -23,6 +23,12 @@ interface SettingsView {
   theme: Theme;
 }
 
+/** A hidden game, listed only after Windows Hello. */
+interface HiddenGame {
+  key: string;
+  name: string;
+}
+
 type Theme = "dark" | "light" | "system";
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -52,6 +58,9 @@ const statusEl = byId<HTMLParagraphElement>("status");
 const diagramEl = byId<HTMLDivElement>("levels-diagram");
 const versionEl = byId<HTMLSpanElement>("version");
 const resetEl = byId<HTMLButtonElement>("reset");
+const hiddenBodyEl = byId<HTMLDivElement>("hidden-body");
+const hiddenHintEl = byId<HTMLSpanElement>("hidden-hint");
+const hiddenRevealEl = byId<HTMLButtonElement>("hidden-reveal");
 const retroSignedInEl = byId<HTMLDivElement>("retro-signed-in");
 const retroUserEl = byId<HTMLSpanElement>("retro-user");
 const retroDisconnectEl = byId<HTMLButtonElement>("retro-disconnect");
@@ -72,11 +81,23 @@ const epicDisconnectEl = byId<HTMLButtonElement>("epic-disconnect");
 const epicSignedOutEl = byId<HTMLDivElement>("epic-signed-out");
 const epicHintEl = byId<HTMLSpanElement>("epic-hint");
 const epicConnectEl = byId<HTMLButtonElement>("epic-connect");
+const psnSignedInEl = byId<HTMLDivElement>("psn-signed-in");
+const psnUserEl = byId<HTMLSpanElement>("psn-user");
+const psnDisconnectEl = byId<HTMLButtonElement>("psn-disconnect");
+const psnSignedOutEl = byId<HTMLDivElement>("psn-signed-out");
+const psnHintEl = byId<HTMLSpanElement>("psn-hint");
+const psnConnectEl = byId<HTMLButtonElement>("psn-connect");
 
 /** Levels drawn last time, so an added level can drop into place. */
 let drawn: { trophy: number; recent: number; perRow: number } | null = null;
 
 let statusTimer: number | undefined;
+
+/** The hidden games while Windows Hello's verification lasts, or null while they are out of sight. */
+let hiddenGames: HiddenGame[] | null = null;
+let hiddenLockTimer: number | undefined;
+/** The backend lets hidden games be shown again for five minutes after Windows Hello. */
+const HIDDEN_UNLOCK_MS = 5 * 60 * 1000;
 
 /** Whether the scale slider is held down. */
 let draggingScale = false;
@@ -156,6 +177,71 @@ function render(view: SettingsView) {
   autostartEl.checked = view.autostart;
   showTheme(view.theme);
 }
+
+/**
+ * The hidden games section. Until Windows Hello verifies the user it looks the same whether or
+ * not any game is hidden; after, it lists them.
+ */
+function drawHidden() {
+  for (const row of hiddenBodyEl.querySelectorAll(".hidden-game")) row.remove();
+  if (!hiddenGames) {
+    hiddenHintEl.textContent = "Games you hid in the trophy picker. Seeing them asks for your Windows PIN, face or fingerprint.";
+  } else if (hiddenGames.length) {
+    hiddenHintEl.textContent = "Show a game to put it back in the trophy picker.";
+  } else {
+    hiddenHintEl.textContent = "No games are hidden. Open a game in the trophy picker and choose Hide game to leave it out.";
+  }
+  hiddenRevealEl.textContent = hiddenGames ? "Hide list" : "Show hidden games";
+  for (const game of hiddenGames ?? []) {
+    const row = document.createElement("div");
+    row.className = "setting hidden-game";
+    const label = document.createElement("span");
+    label.className = "setting-text setting-label";
+    label.textContent = game.name;
+    const show = document.createElement("button");
+    show.className = "btn";
+    show.type = "button";
+    show.textContent = "Show in picker";
+    show.setAttribute("aria-label", `Show ${game.name} in the trophy picker`);
+    show.addEventListener("click", async () => {
+      show.disabled = true;
+      try {
+        hiddenGames = await invoke<HiddenGame[]>("show_hidden_game", { gameKey: game.key });
+        drawHidden();
+        showStatus(`${game.name} is back in the trophy picker.`);
+      } catch (err) {
+        // The verification ran out: the list goes out of sight until verified again.
+        lockHidden();
+        showStatus(String(err));
+      }
+    });
+    row.append(label, show);
+    hiddenBodyEl.append(row);
+  }
+}
+
+/** Puts the hidden games out of sight, here and in the backend. */
+function lockHidden() {
+  window.clearTimeout(hiddenLockTimer);
+  if (hiddenGames) void invoke("lock_hidden_games").catch(() => {});
+  hiddenGames = null;
+  drawHidden();
+}
+
+hiddenRevealEl.addEventListener("click", async () => {
+  if (hiddenGames) return lockHidden();
+  hiddenRevealEl.disabled = true;
+  try {
+    hiddenGames = await invoke<HiddenGame[]>("hidden_games");
+    window.clearTimeout(hiddenLockTimer);
+    hiddenLockTimer = window.setTimeout(lockHidden, HIDDEN_UNLOCK_MS);
+    drawHidden();
+  } catch (err) {
+    if (String(err) !== "Windows Hello was cancelled.") showStatus(String(err));
+  } finally {
+    hiddenRevealEl.disabled = false;
+  }
+});
 
 /** While matching Windows, the light switch shows the Windows theme and can't be changed. */
 function showTheme(theme: Theme) {
@@ -352,6 +438,49 @@ invoke<string | null>("epic_account")
   .then(showEpic)
   .catch(() => showEpic(null));
 
+/** Shows the PlayStation account, or the button to sign in when there is none. */
+function showPsn(name: string | null) {
+  psnSignedInEl.hidden = !name;
+  psnSignedOutEl.hidden = !!name;
+  psnUserEl.textContent = name ?? "";
+}
+
+const PSN_HINT = psnHintEl.textContent ?? "";
+/** Whether a sign-in window is open; the button then closes it. */
+let psnWaiting = false;
+psnConnectEl.addEventListener("click", async () => {
+  if (psnWaiting) {
+    void invoke("psn_cancel");
+    return;
+  }
+  psnWaiting = true;
+  psnConnectEl.textContent = "Cancel";
+  psnHintEl.textContent = "Sign in to PlayStation in the window that opened.";
+  try {
+    showPsn(await invoke<string>("psn_connect"));
+  } catch (err) {
+    if (String(err) !== "Sign-in cancelled.") showStatus(String(err));
+  } finally {
+    psnWaiting = false;
+    psnConnectEl.textContent = "Sign in";
+    psnHintEl.textContent = PSN_HINT;
+  }
+});
+psnDisconnectEl.addEventListener("click", async () => {
+  await invoke("psn_disconnect").catch((err) => showStatus(String(err)));
+  showPsn(null);
+});
+invoke<string | null>("psn_account")
+  .then(showPsn)
+  .catch(() => showPsn(null));
+
+drawHidden();
+// A game hidden in the picker meanwhile isn't in the list, so it goes out of sight until verified again.
+listen("hidden-games-locked", () => {
+  window.clearTimeout(hiddenLockTimer);
+  hiddenGames = null;
+  drawHidden();
+});
 // Changes made from the tray menu.
 listen<SettingsView>("settings-changed", (event) => render(event.payload));
 invoke<SettingsView>("get_settings").then(render).catch((err) => showStatus(String(err)));

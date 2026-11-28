@@ -106,6 +106,72 @@ body {
   box-shadow: 0 5px 9px -3px rgba(0, 0, 0, 0.5);
 }
 
+/* An empty trophy shelf holds the outline of a slab still to come: the slab's shape and seat,
+   a dashed edge and a faint wash of the picker's plum (--panel, --divider in window.css), so it
+   reads as an empty place on the rail that opens the picker. */
+.add-trophy {
+  position: relative;
+  width: var(--slab-width);
+  height: var(--slab-height);
+  margin-bottom: -4px;
+  padding: 0;
+  border: 1.5px dashed rgba(214, 200, 222, 0.75);
+  border-radius: 5px;
+  background: rgba(33, 24, 41, 0.4);
+  color: rgba(239, 232, 242, 0.8);
+  box-shadow: 0 6px 10px -3px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+}
+/* The plus, drawn as two bars so it stays centred at any zoom. */
+.add-trophy::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 20px;
+  height: 20px;
+  border-radius: 1px;
+  background:
+    linear-gradient(currentColor, currentColor) center / 100% 2px no-repeat,
+    linear-gradient(currentColor, currentColor) center / 2px 100% no-repeat;
+}
+/* The label is printed on the same matte black stock as the achievements' certificate (.tooltip). */
+.add-trophy::after {
+  content: attr(data-label);
+  position: absolute;
+  z-index: 10;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  translate: -50% 4px;
+  padding: 7px 12px;
+  border-radius: 6px;
+  background: linear-gradient(to bottom, var(--rail-top) 0 1px, #1d2024 1px, var(--rail-face));
+  color: #eef0f2;
+  font: 600 12px/1.4 "Segoe UI", system-ui, sans-serif;
+  white-space: nowrap;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 10px 24px -4px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.18s var(--lift),
+    translate 0.22s var(--lift);
+}
+.add-trophy:hover,
+.add-trophy:focus-visible {
+  border-color: #efe8f2;
+  background: rgba(33, 24, 41, 0.6);
+  color: #fff;
+  outline: none;
+}
+.add-trophy:hover::after,
+.add-trophy:focus-visible::after {
+  opacity: 1;
+  translate: -50% 0;
+}
+
 /* The rail: a matte black anodised bar with a slot groove the slabs stand in. */
 .rail {
   position: relative;
@@ -490,7 +556,8 @@ body {
     animation-duration: 0.01s;
   }
 
-  .tooltip {
+  .tooltip,
+  .add-trophy::after {
     transition: none;
   }
 }
@@ -603,6 +670,72 @@ body {
   margin-top: 2px;
   font-size: 11px;
   color: #9aa1a9;
+}
+
+/* Where and when it was unlocked: the platform as a small outlined chip, like the ungraded
+   chip, beside the unlock date. Kept on one line of its own so neither wraps around the other. */
+.cert-unlocked {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 11px;
+  color: #9aa1a9;
+  white-space: nowrap;
+}
+
+.cert-platform {
+  flex: none;
+  padding: 1px 5px 0;
+  border-radius: 3px;
+  font-family: var(--grade-face);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 1.4;
+  text-transform: uppercase;
+  color: var(--platform);
+  background: color-mix(in srgb, var(--platform) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--platform) 50%, transparent);
+}
+
+/* Each platform's chip is tinted in a hue of its own, light enough to read on the black stock.
+   Emulators take a hue near their console's, but distinct from it. */
+.cert-platform {
+  --platform: #c4c9cf;
+}
+.platform-steam {
+  --platform: #6cc4ec;
+}
+.platform-gog {
+  --platform: #c19af5;
+}
+.platform-ubisoft {
+  --platform: #8f9bff;
+}
+.platform-ea {
+  --platform: #ff7a7a;
+}
+.platform-retro {
+  --platform: #f4cf5e;
+}
+.platform-xbox {
+  --platform: #6fd36f;
+}
+.platform-epic {
+  --platform: #e4e7ea;
+}
+.platform-psn {
+  --platform: #5f97ff;
+}
+.platform-rpcs3 {
+  --platform: #f2a35e;
+}
+.platform-shadps4 {
+  --platform: #5fd6c6;
+}
+.platform-xenia {
+  --platform: #b5dc5a;
 }
 
 .cert-desc {

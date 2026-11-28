@@ -10,7 +10,7 @@ For the PC launchers it reads the achievement data they already store on your PC
 - **Recent unlocks:** extra rows that fill with your latest achievements and update live while you play.
 - **Rarity tiers:** each achievement is coloured by how many players have it: Common, Uncommon, Rare, Epic or Legendary.
 - **Platinum:** when you unlock every achievement in a game, the one that completed it gets a Platinum label next to its rarity.
-- **Details on hover:** the game's banner, name, achievement description, unlock date and rarity, plus your play time for Steam, GOG, Xbox and Epic games.
+- **Details on hover:** the game's banner, name, achievement description, unlock date and rarity, plus your play time for Steam, GOG, Xbox, Epic, RetroAchievements, PlayStation (PS4 and PS5), RPCS3 and shadPS4 games.
 - **Steam, GOG, Ubisoft, EA, RetroAchievements and Xbox together** on one shelf.
 - **Stays out of the way:** clicks outside the shelf go straight through to your desktop. It can sit behind your windows or stay on top.
 - **Updates itself** when a new version is released.
@@ -39,6 +39,8 @@ EA achievements are read from the EA app's log, which only covers recent session
 RetroAchievements unlocks and rarity come from the retroachievements.org Web API. Your Web API key is kept in Windows Credential Manager. The shelf checks for new unlocks every few seconds while an emulator that supports RetroAchievements is running, every few minutes otherwise, and re-reads your whole library every few hours or when you choose **Refresh**.
 
 Xbox unlocks and rarity come from Xbox Live. Signing in happens on Microsoft's own page in your browser, so Achievement Shelf never sees your password. It keeps only the sign-in token, in Windows Credential Manager. The shelf checks your Xbox games for new unlocks once a minute, and for play time every 15 minutes. Xbox 360 games aren't shown yet.
+
+RPCS3, shadPS4 and Xenia save no rarity, so for games played in them it's looked up on [Exophase](https://www.exophase.com) (the share of its tracked players with each trophy) and cached for a week. When you're signed in to PlayStation and the same game is on your account, Sony's own percentage is used if it's lower.
 
 ## Development
 

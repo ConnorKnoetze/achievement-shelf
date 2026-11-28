@@ -3,8 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { dropPlace, findPlace, moveTo, type LevelGeometry, type Place } from "./levels";
 import { formatDuration, formatPlaytime } from "./playtime";
 import { gradeLabel, platinumLabel, rarityTier } from "./rarity";
+import { slidingSeg } from "./seg";
 
-type Source = "steam" | "gog" | "ubisoft" | "ea" | "retro" | "xbox" | "epic";
+type Source = "steam" | "gog" | "ubisoft" | "ea" | "retro" | "xbox" | "epic" | "psn" | "rpcs3" | "shadps4" | "xenia";
 type Launcher = Source | "all";
 type View = "games" | "achievements";
 type Sort = "newest" | "rarest" | "platinum";
@@ -26,6 +27,8 @@ interface PickerItem {
   /** The achievement that completed its game. */
   platinum: boolean;
   gameName: string;
+  /** A trophy from a hidden game: sent only so the rails can show it, never listed. */
+  hidden?: boolean;
 }
 
 interface PickerData {
@@ -84,6 +87,10 @@ const LAUNCHERS: { value: Launcher; label: string; missing?: string; optional?: 
   },
   { value: "xbox", label: "Xbox", missing: "Sign in to Xbox in Settings to see your unlocks here.", optional: true },
   { value: "epic", label: "Epic", missing: "Sign in to Epic Games in Settings to see your unlocks here.", optional: true },
+  { value: "psn", label: "PlayStation", missing: "Sign in to PlayStation in Settings to see your trophies here.", optional: true },
+  { value: "rpcs3", label: "RPCS3", missing: "Run RPCS3 once while Achievement Shelf is open so it can find its trophies.", optional: true },
+  { value: "shadps4", label: "shadPS4", missing: "Run shadPS4 once while Achievement Shelf is open so it can find its trophies.", optional: true },
+  { value: "xenia", label: "Xenia", missing: "Run Xenia once while Achievement Shelf is open so it can find its achievements.", optional: true },
 ];
 
 function sourceLabel(source: Source): string {
@@ -141,6 +148,8 @@ const FALLBACK_COVER =
   '<svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="56" fill="#0d0910"/>' +
   '<g fill="none" stroke="#2e2336" stroke-width="1"><circle cx="60" cy="60" r="50"/><circle cx="60" cy="60" r="44"/><circle cx="60" cy="60" r="38"/><circle cx="60" cy="60" r="32"/></g>' +
   '<circle cx="60" cy="60" r="22" fill="currentColor"/><circle cx="60" cy="60" r="2.5" fill="#0d0910"/></svg>';
+const HIDE_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A9.8 9.8 0 0 1 12 5c5 0 9 5 9 7a10 10 0 0 1-2.4 3.4M6.6 6.6C4.4 8 3 10.4 3 12c0 2 4 7 9 7 1.8 0 3.4-.6 4.8-1.5M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
 const BACK_ICON =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>';
 
@@ -761,9 +770,15 @@ function passes(item: PickerItem): boolean {
   return true;
 }
 
-/** Items of the chosen launcher; everything in the list covers only these. */
+/** Items of the games listed: all but the trophies of hidden games. */
+function shownItems(): PickerItem[] {
+  return items.filter((i) => !i.hidden);
+}
+
+/** Items of the chosen launcher among those shown; everything in the list covers only these. */
 function launcherItems(): PickerItem[] {
-  return launcher === "all" ? items : items.filter((i) => i.source === launcher);
+  const shown = shownItems();
+  return launcher === "all" ? shown : shown.filter((i) => i.source === launcher);
 }
 
 /** Groups items by game. Items arrive newest first, so games are ordered by their latest unlock. */
@@ -855,13 +870,18 @@ function renderControls() {
   for (const button of viewsEl.querySelectorAll<HTMLButtonElement>("button")) {
     button.setAttribute("aria-pressed", String(button.dataset.view === view));
   }
-  const games = (source: Launcher) => new Set((source === "all" ? items : items.filter((i) => i.source === source)).map(gameKeyOf)).size;
-  launchersEl.replaceChildren(
+  const shown = shownItems();
+  const games = (source: Launcher) => new Set((source === "all" ? shown : shown.filter((i) => i.source === source)).map(gameKeyOf)).size;
+  // Only the buttons are redrawn, so the sliding thumb stays and can glide to the new selection.
+  for (const button of launchersEl.querySelectorAll("button")) button.remove();
+  launchersEl.append(
     ...LAUNCHERS.filter(
       ({ value, optional }) => !optional || value === launcher || launchers.includes(value as Source),
     ).map(({ value, label }) => {
-      const button = el("button", "");
+      // "All" stays in sight at the bar's start while the launchers scroll behind it.
+      const button = el("button", value === "all" ? "seg-pin" : "");
       button.type = "button";
+      button.dataset.launcher = value;
       button.setAttribute("aria-pressed", String(value === launcher));
       const count = games(value);
       button.title = `${count} ${count === 1 ? "game" : "games"}`;
@@ -1023,20 +1043,28 @@ function renderCatalog() {
   spyLetter();
 }
 
-function jumpTo(letter: string) {
+function jumpTo(letter: string, smooth = !reducedMotion()) {
   const section = listEl.querySelector<HTMLElement>(`section[data-letter="${letter === "#" ? "#" : letter}"]`);
   if (!section) return;
-  listEl.scrollTo({ top: section.offsetTop - 8, behavior: reducedMotion() ? "auto" : "smooth" });
+  listEl.scrollTo({ top: section.offsetTop - 8, behavior: smooth ? "smooth" : "instant" });
 }
 
-/** Pops out the divider of the letter at the top of the bin. */
+/**
+ * The letter being scrubbed on the divider rail. While it is set, its divider stays popped out
+ * even where the bin can't scroll its section to the top.
+ */
+let scrubLetter: string | null = null;
+
+/** Pops out the divider of the letter at the top of the bin, or of the one being scrubbed. */
 function spyLetter() {
   const tabs = listEl.querySelectorAll<HTMLButtonElement>(".divider-tab");
   if (!tabs.length) return;
-  let current: string | undefined;
-  for (const section of listEl.querySelectorAll<HTMLElement>("section.crate")) {
-    if (section.offsetTop - listEl.scrollTop <= 40) current = section.dataset.letter;
-    else break;
+  let current: string | undefined = scrubLetter ?? undefined;
+  if (!current) {
+    for (const section of listEl.querySelectorAll<HTMLElement>("section.crate")) {
+      if (section.offsetTop - listEl.scrollTop <= 40) current = section.dataset.letter;
+      else break;
+    }
   }
   current ??= listEl.querySelector<HTMLElement>("section.crate")?.dataset.letter;
   for (const tab of tabs) {
@@ -1059,6 +1087,84 @@ listEl.addEventListener(
   },
   { passive: true },
 );
+
+/**
+ * The divider rail can be scrubbed like the segmented controls' pills: press a live letter and
+ * drag along the rail, and the popped-out divider follows the pointer from letter to letter while
+ * the bin jumps to each one. Letting go leaves the bin there. Set up once on the list, since the
+ * rail is redrawn with it.
+ */
+function railScrub() {
+  let scrub: { id: number; startY: number; moved: boolean; nav: HTMLElement } | null = null;
+  let suppressClick = false;
+
+  /** The live letter nearest a height on the screen, so past either end it holds the end one. */
+  const tabAt = (nav: HTMLElement, y: number) => {
+    let best: HTMLButtonElement | null = null;
+    let bestDistance = Infinity;
+    for (const tab of nav.querySelectorAll<HTMLButtonElement>(".divider-tab:not(:disabled)")) {
+      const { top, bottom, height } = tab.getBoundingClientRect();
+      if (!height) continue; // Stepped out on a short bin.
+      const distance = y < top ? top - y : y > bottom ? y - bottom : 0;
+      if (distance < bestDistance) [best, bestDistance] = [tab, distance];
+    }
+    return best;
+  };
+
+  const end = () => {
+    if (!scrub) return;
+    const { moved, nav } = scrub;
+    scrub = null;
+    nav.classList.remove("pressed", "scrubbing");
+    if (!moved) return;
+    scrubLetter = null;
+    spyLetter();
+    // The release isn't also a click on whichever letter it ended over.
+    suppressClick = true;
+    setTimeout(() => (suppressClick = false));
+  };
+
+  listEl.addEventListener(
+    "click",
+    (event) => {
+      if (suppressClick) event.stopPropagation();
+    },
+    true,
+  );
+  listEl.addEventListener("pointerdown", (event) => {
+    const tab = (event.target as Element).closest<HTMLButtonElement>(".divider-tab:not(:disabled)");
+    const nav = tab?.closest<HTMLElement>(".dividers");
+    if (event.button !== 0 || !tab || !nav) return;
+    scrub = { id: event.pointerId, startY: event.clientY, moved: false, nav };
+    nav.classList.add("pressed");
+  });
+  listEl.addEventListener("pointermove", (event) => {
+    if (!scrub || event.pointerId !== scrub.id) return;
+    if (!scrub.moved) {
+      if (Math.abs(event.clientY - scrub.startY) <= 4) return;
+      scrub.moved = true;
+      scrub.nav.classList.add("scrubbing");
+      // Captured only once it is a drag: captured from the press, the click would land on the
+      // rail rather than the letter, and a plain click would no longer jump.
+      scrub.nav.setPointerCapture(scrub.id);
+    }
+    const letter = tabAt(scrub.nav, event.clientY)?.dataset.letter;
+    if (!letter || letter === scrubLetter) return;
+    scrubLetter = letter;
+    jumpTo(letter, false);
+    spyLetter();
+  });
+  listEl.addEventListener("pointerup", (event) => {
+    if (scrub?.id === event.pointerId) end();
+  });
+  listEl.addEventListener("pointercancel", (event) => {
+    if (scrub?.id === event.pointerId) end();
+  });
+  listEl.addEventListener("lostpointercapture", (event) => {
+    if (scrub?.id === event.pointerId) end();
+  });
+}
+railScrub();
 
 function renderTile(item: PickerItem, showGame: boolean): HTMLButtonElement {
   const tile = el("button", "tile");
@@ -1125,7 +1231,13 @@ function renderGame(game: Game) {
   if (minutes) meta.push(formatPlaytime(minutes));
   if (onShelf) meta.push(`${onShelf} on the shelf`);
   title.append(el("h2", "", game.name), el("p", "muted", meta.join(" · ")));
-  head.append(back, cover, title);
+  const hide = el("button", "btn hide-game");
+  hide.type = "button";
+  hide.innerHTML = HIDE_ICON;
+  hide.append("Hide game");
+  hide.title = "Leave this game out of the list. Show it again from Settings.";
+  hide.addEventListener("click", () => void hideGame(game));
+  head.append(back, cover, title, hide);
   layout.append(head);
   const list = sortItems(game.matches.filter((i) => matchesQuery(i, false)));
   layout.append(list.length ? tileGrid(list, false) : emptyState(`No achievements in ${game.name} match ${describeFilters()}.`, true));
@@ -1183,6 +1295,23 @@ function render(toTop = false) {
   updateChosen(trophies);
 }
 
+/**
+ * Hides a game, then steps back to the catalog, which it has left. Its achievements are dropped
+ * here as the next load drops them, keeping those on the shelf for the rails.
+ */
+async function hideGame(game: Game) {
+  try {
+    await invoke("hide_game", { gameKey: game.key });
+  } catch (err) {
+    showStatus(String(err));
+    return;
+  }
+  items = items.flatMap((i) => (gameKeyOf(i) !== game.key ? [i] : chosen.has(keyOf(i)) ? [{ ...i, hidden: true }] : []));
+  itemsByKey = new Map(items.map((i) => [keyOf(i), i]));
+  closeGameView();
+  showStatus(`${game.name} is hidden. You can show it again in Settings.`);
+}
+
 function openGameView(key: string) {
   catalogQuery = searchEl.value;
   catalogScroll = listEl.scrollTop;
@@ -1219,7 +1348,9 @@ async function load() {
     listEl.setAttribute("aria-busy", "false");
     return;
   }
-  const changed = data.items.length !== items.length || data.items.some((item, i) => keyOf(item) !== keyOf(items[i]));
+  const changed =
+    data.items.length !== items.length ||
+    data.items.some((item, i) => keyOf(item) !== keyOf(items[i]) || !item.hidden !== !items[i].hidden);
   showShelves(data.trophyRows, data.perRow, data.canAddTrophyRow, data.canRemoveTrophyRow);
   launchers = data.launchers;
   items = data.items;
@@ -1265,9 +1396,9 @@ shelfFilterEl.addEventListener("change", () => {
   render(true);
 });
 clearFiltersEl.addEventListener("click", clearFilters);
-// On a narrow window the filter rows scroll sideways: the mouse wheel scrolls them, and the
-// fade at their edge goes once nothing more is hidden.
-for (const row of document.querySelectorAll<HTMLElement>(".filter-row")) {
+// On a narrow window the filter rows (or, a little wider, the launcher bar) scroll sideways:
+// the mouse wheel scrolls them, and the fade at their edge goes once nothing more is hidden.
+for (const row of document.querySelectorAll<HTMLElement>(".filter-row, #launchers")) {
   const markEnd = () => row.classList.toggle("at-end", row.scrollLeft + row.clientWidth >= row.scrollWidth - 1);
   row.addEventListener(
     "wheel",
@@ -1281,6 +1412,8 @@ for (const row of document.querySelectorAll<HTMLElement>(".filter-row")) {
   row.addEventListener("scroll", markEnd, { passive: true });
   new ResizeObserver(markEnd).observe(row);
 }
+slidingSeg(viewsEl);
+slidingSeg(launchersEl);
 clearEl.addEventListener("click", () => {
   invoke("clear_trophies")
     .then(() => updateChosen([]))

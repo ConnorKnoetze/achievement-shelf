@@ -6,7 +6,7 @@ import { platinumLabel, rarityTier } from "./rarity";
 import { pngBase64, renderCanvas, rgbaBase64 } from "./share";
 
 interface ShelfItem {
-  source: "steam" | "gog" | "ubisoft" | "ea" | "retro" | "xbox" | "epic";
+  source: "steam" | "gog" | "ubisoft" | "ea" | "retro" | "xbox" | "epic" | "psn" | "rpcs3" | "shadps4" | "xenia";
   gameId: string;
   apiName: string;
   title: string;
@@ -44,6 +44,21 @@ const tooltipEl = document.getElementById("tooltip") as HTMLDivElement;
 let knownKeys: Set<string> | null = null;
 let banners: Record<string, string> = {};
 let playtimes: Record<string, number> = {};
+
+/** The platform tag printed on the certificate; names match the picker's launcher tabs. */
+const SOURCE_LABELS: Record<ShelfItem["source"], string> = {
+  steam: "Steam",
+  gog: "GOG",
+  ubisoft: "Ubisoft",
+  ea: "EA",
+  retro: "RetroAchievements",
+  xbox: "Xbox",
+  epic: "Epic",
+  psn: "PlayStation",
+  rpcs3: "RPCS3",
+  shadps4: "shadPS4",
+  xenia: "Xenia",
+};
 
 /** Matches `game_key` in src-tauri/src/achievement.rs. */
 const gameKeyOf = (item: ShelfItem) => `${item.source}:${item.gameId}`;
@@ -135,10 +150,16 @@ function certificate(item: ShelfItem): { children: HTMLElement[]; hasBanner: boo
     img.alt = "";
     children.push(img);
   }
+  const unlocked = el("div", "cert-unlocked");
+  unlocked.append(
+    el("span", `cert-platform platform-${item.source}`, SOURCE_LABELS[item.source]),
+    el("span", "cert-date", formatDate(item.unlockedAt)),
+  );
   const heading = el("div", "cert-heading");
   heading.append(
     el("div", "cert-title", item.title || item.apiName),
-    el("div", "cert-meta", `${item.gameName} · ${formatDate(item.unlockedAt)}`),
+    el("div", "cert-meta", item.gameName),
+    unlocked,
   );
   const icon = iconInsert(item, "cert-icon", "");
   if (item.platinum) icon.append(platinumLabel("platinum-band"));
@@ -323,7 +344,8 @@ function drawTilt() {
     resetTilt();
     tiltPointer = pointer;
   }
-  if (!slot || !slab || drag?.ghost) return;
+  // A faded slot waits for its ghost to settle (see `settleGhost`) before it tilts again.
+  if (!slot || !slab || drag?.ghost || slot.classList.contains("drag-source")) return;
   const box = slot.getBoundingClientRect();
   const x = Math.min(Math.max((tiltPointer.x - box.left) / box.width, 0), 1) - 0.5; // -0.5 left, 0.5 right.
   const y = Math.min(Math.max((tiltPointer.y - box.top) / box.height, 0), 1) - 0.5; // -0.5 top, 0.5 bottom.
@@ -528,17 +550,48 @@ function liftSlab(d: Drag, x: number, y: number) {
   reportHitRect();
 }
 
-/** Glides the ghost into the slot's place, then shows the slot again. */
-function settleGhost(ghost: HTMLElement, slot: HTMLElement) {
+/**
+ * Glides the ghost into the slot's place, then shows the slot again. Dropped with the mouse
+ * still on the slot, it glides to the lifted pose the hovered slab takes, and the slab is shown
+ * already lifted, so it does not sink with the ghost and then rise again.
+ */
+function settleGhost(d: Drag) {
+  const ghost = d.ghost!;
+  const slot = d.slot;
+  const slab = slot.firstElementChild as HTMLElement;
+  const box = slot.getBoundingClientRect();
+  const lifted =
+    tiltQuery.matches &&
+    d.pointerX >= box.left &&
+    d.pointerX < box.right &&
+    d.pointerY >= box.top &&
+    d.pointerY < box.bottom;
+  if (lifted) tiltPointer = { x: d.pointerX, y: d.pointerY, slot };
   const finish = () => {
     ghost.remove();
     // The slab may have been dragged out and brought back, and be carried again by now.
-    if (drag?.slot !== slot) slot.classList.remove("drag-source");
+    if (drag?.slot === slot) return;
+    if (!lifted || tiltPointer.slot !== slot) return slot.classList.remove("drag-source");
+    if (tilted && tilted !== slab) resetTilt();
+    slab.style.transition = "none";
+    slab.style.transform =
+      `perspective(${TILT_PERSPECTIVE}px) rotateX(0deg) rotateY(0deg) ` +
+      `translateY(-${HOVER_LIFT}px) scale(${HOVER_SCALE})`;
+    tilted = slab;
+    slot.classList.remove("drag-source");
+    slab.getBoundingClientRect(); // Applies the lifted pose before the transition returns.
+    slab.style.transition = "";
+    if (!tiltFrame) tiltFrame = requestAnimationFrame(drawTilt); // Eases into the tilt.
   };
   if (reducedMotion() || !slot.isConnected) return finish();
   const { left, top } = placeOf(slot);
+  // The hovered slab scales about its centre; the ghost about where it is held.
+  const grow = lifted ? HOVER_SCALE - 1 : 0;
+  const x = left + grow * (d.offsetX - ghost.offsetWidth / 2);
+  const y = top - (lifted ? HOVER_LIFT : 0) + grow * (d.offsetY - ghost.offsetHeight / 2);
+  const to = `translate3d(${x}px, ${y}px, 0) rotate(0deg) scale(${1 + grow})`;
   ghost
-    .animate([{ transform: ghost.style.transform }, { transform: ghostTransform(left, top) }], {
+    .animate([{ transform: ghost.style.transform }, { transform: to }], {
       duration: 180,
       easing: LIFT_EASING,
       fill: "forwards",
@@ -750,7 +803,7 @@ function endDrag(save: boolean, out = false) {
     );
     if (changed && !save) layoutTrophies(d.initial);
     if (out) d.ghost.remove();
-    else settleGhost(d.ghost, d.slot);
+    else settleGhost(d);
     if (changed && save) {
       saving = true;
       const levels = d.levels.map((level) =>
@@ -1001,6 +1054,16 @@ function reportHitRect() {
   );
 }
 
+/** Stands in an empty trophy shelf, slab-sized, and opens the picker. Made once so a refresh keeps it. */
+const addTrophyButton = (() => {
+  const button = el("button", "add-trophy");
+  button.type = "button";
+  button.setAttribute("aria-label", "Pick your favourite achievements");
+  button.dataset.label = "Pick your favourite achievements";
+  button.addEventListener("click", () => invoke("open_trophy_picker").catch(console.error));
+  return button;
+})();
+
 /** The last shelf drawn, so a level change can be laid out before the backend sends a new one. */
 let lastShelf: Shelf | null = null;
 /**
@@ -1025,7 +1088,7 @@ function renderShelf(shelf: Shelf) {
       label: r === 0 ? "Trophies" : undefined,
       content:
         r === 0 && noTrophies
-          ? "Pick your trophies from the tray menu"
+          ? [addTrophyButton]
           : level.map((item) => slotFor(next, renderedKey(item, true), item, () => renderMovable(item, false, true))),
     });
   }

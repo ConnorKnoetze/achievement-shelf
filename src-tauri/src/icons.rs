@@ -10,7 +10,7 @@ use base64::Engine;
 
 use crate::achievement::Source;
 use crate::ubisoft::{self, UbisoftPaths};
-use crate::{ea, epic, retro, steam, xbox};
+use crate::{ea, emulators, epic, psn, retro, steam, xbox};
 
 /// Steam serves achievement icons from these hosts. Newer icons exist only on the first.
 const STEAM_CDNS: [&str; 2] = [
@@ -116,8 +116,10 @@ fn locate(cache_dir: &Path, source: Source, game_id: &str, icon: &str) -> Option
         }
         Source::Xbox => xbox::is_image_url(icon).then(|| hashed_image(&icons, "xbox", icon)),
         Source::Epic => epic::is_image_url(icon).then(|| hashed_image(&icons, "epic", icon)),
-        // Read from the game's archive instead; see `ubisoft_icon`.
-        Source::Ubisoft => None,
+        Source::Psn => psn::is_image_url(icon).then(|| hashed_image(&icons, "psn", icon)),
+        // Read from the game's archive or the emulator's saves instead; see `ubisoft_icon` and
+        // `emulator_image`.
+        Source::Ubisoft | Source::Rpcs3 | Source::Shadps4 | Source::Xenia => None,
     }
 }
 
@@ -159,6 +161,20 @@ async fn ubisoft_icon(cache_dir: &Path, game_id: &str, icon: &str) -> Option<Str
     url
 }
 
+/// An image an emulator saved (a trophy icon or game art), read from its saves. They are on this
+/// PC already, so they aren't copied to the cache.
+async fn emulator_image(source: Source, game_id: &str, name: &str) -> Option<String> {
+    let key = PathBuf::from("emulators").join(source.to_string()).join(game_id).join(name);
+    if let Some(url) = remembered(&key) {
+        return url;
+    }
+    let (id, entry) = (game_id.to_string(), name.to_string());
+    let bytes = tauri::async_runtime::spawn_blocking(move || emulators::image(source, &id, &entry)).await.ok().flatten();
+    let url = bytes.map(|bytes| data_url(&bytes));
+    remember(key, &url);
+    url
+}
+
 /// Returns the icon as a `data:` URL, or `None` if it is not cached and cannot be downloaded.
 pub async fn icon_data_url(
     client: &reqwest::Client,
@@ -170,12 +186,15 @@ pub async fn icon_data_url(
     if source == Source::Ubisoft {
         return ubisoft_icon(cache_dir, game_id, icon).await;
     }
+    if emulators::Emulator::from_source(source).is_some() {
+        return emulator_image(source, game_id, icon).await;
+    }
     let (path, urls) = locate(cache_dir, source, game_id, icon)?;
     if let Some(url) = remembered(&path) {
         return url;
     }
-    // Epic icons are square already; this only caps their size.
-    let square = matches!(source, Source::Xbox | Source::Epic).then_some(XBOX_ICON_SIZE);
+    // Epic and PlayStation icons are square already; this only caps their size.
+    let square = matches!(source, Source::Xbox | Source::Epic | Source::Psn).then_some(XBOX_ICON_SIZE);
     let url = cached_data_url(client, &path, &urls, square, &format!("icon {icon} for {source} game {game_id}")).await;
     remember(path, &url);
     url
@@ -218,7 +237,8 @@ fn locate_banner(cache_dir: &Path, source: Source, game_id: &str, cover: Option<
             let sized = if c.contains('?') { None } else { Some(format!("{c}?h=360&resize=1&w=640")) };
             (path, sized.into_iter().chain(original).collect())
         }),
-        Source::Ea => None,
+        Source::Psn => cover.filter(|c| psn::is_image_url(c)).map(|c| hashed_image(&banners, "psn", c)),
+        Source::Ea | Source::Rpcs3 | Source::Shadps4 | Source::Xenia => None,
     }
 }
 
@@ -230,6 +250,9 @@ pub async fn banner_data_url(
     game_id: &str,
     cover: Option<&str>,
 ) -> Option<String> {
+    if emulators::Emulator::from_source(source).is_some() {
+        return emulator_image(source, game_id, cover?).await;
+    }
     let (path, urls) = locate_banner(cache_dir, source, game_id, cover)?;
     if let Some(url) = remembered(&path) {
         return url;

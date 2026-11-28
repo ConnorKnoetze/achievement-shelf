@@ -12,7 +12,7 @@
 //! The API blocks a key for minutes after a burst of calls (answering 429), so the thread waits
 //! that out and an interrupted sync picks up where it stopped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -83,6 +83,9 @@ struct Game {
     fingerprint: String,
     fetched_at: u64,
     achievements: BTreeMap<u64, Entry>,
+    /// Minutes played, as the site counts them.
+    #[serde(default)]
+    minutes: u32,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -126,15 +129,25 @@ impl Retro {
     }
 
     /// `Title (Console)` of each game, keyed by [`game_key`].
-    pub fn names(&self) -> std::collections::HashMap<String, String> {
+    pub fn names(&self) -> HashMap<String, String> {
         self.cache.games.iter().map(|(id, game)| (game_key(Source::Retro, &id.to_string()), game.name())).collect()
     }
 
     /// Title screen URLs, keyed by [`game_key`].
-    pub fn banners(&self) -> std::collections::HashMap<String, String> {
+    pub fn banners(&self) -> HashMap<String, String> {
         let games = self.cache.games.iter().filter(|(_, game)| !game.banner.is_empty());
         games.map(|(id, game)| (game_key(Source::Retro, &id.to_string()), game.banner.clone())).collect()
     }
+
+    /// Minutes played, keyed by [`game_key`].
+    pub fn playtimes(&self) -> HashMap<String, u32> {
+        playtimes(&self.cache)
+    }
+}
+
+fn playtimes(cache: &Cache) -> HashMap<String, u32> {
+    let games = cache.games.iter().filter(|(_, game)| game.minutes > 0);
+    games.map(|(id, game)| (game_key(Source::Retro, &id.to_string()), game.minutes)).collect()
 }
 
 fn achievements(cache: &Cache) -> Vec<Achievement> {
@@ -255,6 +268,8 @@ fn parse_game(payload: &Value, fingerprint: String, now: u64) -> Option<Game> {
         fingerprint,
         fetched_at: now,
         achievements,
+        // In seconds.
+        minutes: u32::try_from(number(&payload["UserTotalPlaytime"]) / 60).unwrap_or(u32::MAX),
     })
 }
 
@@ -409,6 +424,15 @@ async fn sync_all(client: &reqwest::Client, data_dir: &Path, account: &Account) 
     }
     // Recently played first, so an interrupted sync has the games most likely to be shown.
     rows.sort_by(|a, b| text(&b["MostRecentAwardedDate"]).cmp(&text(&a["MostRecentAwardedDate"])));
+    // Play time grows without new unlocks, so a game played since its fetch is fetched again.
+    let last_played = match recently_played(client, account).await {
+        Ok(last_played) => last_played,
+        Err(error @ (ApiError::RateLimited(_) | ApiError::Unauthorized)) => return Outcome { changed: false, error: Some(error) },
+        Err(e) => {
+            eprintln!("achievement-shelf: cannot read recently played RetroAchievements games: {e}");
+            HashMap::new()
+        }
+    };
 
     let mut error = None;
     for row in &rows {
@@ -416,7 +440,7 @@ async fn sync_all(client: &reqwest::Client, data_dir: &Path, account: &Account) 
         if id == 0 || number(&row["MaxPossible"]) == 0 {
             continue;
         }
-        let fingerprint = fingerprint(row);
+        let fingerprint = format!("{}|{}", fingerprint(row), last_played.get(&id).map_or("", String::as_str));
         let fresh = cache
             .games
             .get(&id)
@@ -441,7 +465,24 @@ async fn sync_all(client: &reqwest::Client, data_dir: &Path, account: &Account) 
     if cache != before {
         store::save(&path, &cache);
     }
-    Outcome { changed: unlock_count(&cache) != unlock_count(&before) || cache.games.len() != before.games.len(), error }
+    let changed = unlock_count(&cache) != unlock_count(&before) || cache.games.len() != before.games.len() || playtimes(&cache) != playtimes(&before);
+    Outcome { changed, error }
+}
+
+/// Games played most recently.
+const RECENT_GAMES: usize = 50;
+
+/// When each recently played game was last played, as the site writes it, keyed by game id.
+async fn recently_played(client: &reqwest::Client, account: &Account) -> Result<HashMap<u64, String>, ApiError> {
+    let params = [("u", account.username.clone()), ("c", RECENT_GAMES.to_string())];
+    let rows = api_get(client, "API_GetUserRecentlyPlayedGames.php", &account.api_key, &params).await?;
+    std::thread::sleep(FETCH_DELAY);
+    Ok(parse_recently_played(&rows))
+}
+
+fn parse_recently_played(rows: &Value) -> HashMap<u64, String> {
+    let rows = rows.as_array().map(Vec::as_slice).unwrap_or_default();
+    rows.iter().map(|row| (number(&row["GameID"]), text(&row["LastPlayed"]))).filter(|(id, at)| *id > 0 && !at.is_empty()).collect()
 }
 
 /// Adds the unlocks of the last `minutes` minutes, fetching any game the cache doesn't have.
@@ -629,6 +670,16 @@ mod tests {
         assert_eq!(image_url("/Images/000001.png"), "");
         assert_eq!(image_url("/Images/../x.png"), "");
         assert_eq!(image_url("https://evil.example/Images/1.png"), "");
+    }
+
+    #[test]
+    fn reads_play_time() {
+        let mut with_time = payload();
+        with_time["UserTotalPlaytime"] = json!(7_260);
+        assert_eq!(parse_game(&with_time, String::new(), 0).unwrap().minutes, 121);
+        assert_eq!(parse_game(&payload(), String::new(), 0).unwrap().minutes, 0);
+        let rows = json!([{ "GameID": 1, "LastPlayed": "2024-05-12 18:22:31" }, { "GameID": "2", "LastPlayed": "" }, { "LastPlayed": "x" }]);
+        assert_eq!(parse_recently_played(&rows), HashMap::from([(1, "2024-05-12 18:22:31".to_string())]));
     }
 
     #[test]
