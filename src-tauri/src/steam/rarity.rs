@@ -93,6 +93,40 @@ pub async fn fetch_percents(client: &reqwest::Client, app_id: u32) -> Option<Per
     parse_global(&response.json().await.ok()?)
 }
 
+/// Every achievement's title and percentage, from the app's public achievements page on the Steam
+/// Community. Unlike [`fetch_percents`] this has the titles, for matching achievements another
+/// launcher tracks under its own ids. `None` on network errors or when the page has no list.
+pub async fn fetch_titled_percents(client: &reqwest::Client, app_id: u32) -> Option<Vec<(String, f32)>> {
+    let url = format!("https://steamcommunity.com/stats/{app_id}/achievements/?l=english");
+    let html = client.get(url).send().await.ok()?.error_for_status().ok()?.text().await.ok()?;
+    parse_achievements_page(&html)
+}
+
+/// Reads the page's server-rendered data: a JSON script whose `renderContext.queryData` is, as a
+/// JSON string, the page's queries, among them the achievement list (`groups`) and the
+/// percentages by each achievement's `internal_key`.
+fn parse_achievements_page(html: &str) -> Option<Vec<(String, f32)>> {
+    let start = html.find(r#"id="valve-ssr-data""#)?;
+    let body_start = start + html[start..].find('>')? + 1;
+    let body_end = body_start + html[body_start..].find("</script>")?;
+    let page: Value = serde_json::from_str(&html[body_start..body_end]).ok()?;
+    let queries: Value = serde_json::from_str(page["renderContext"]["queryData"].as_str()?).ok()?;
+    let queries = queries["queries"].as_array()?;
+    let data = |field: &str| queries.iter().map(|q| &q["state"]["data"]).find(|d| d.get(field).is_some());
+    let percents = data("percentages")?["percentages"].as_object()?;
+    let titled = data("groups")?["groups"]
+        .as_array()?
+        .iter()
+        .flat_map(|group| group["achievements"].as_array().into_iter().flatten())
+        .filter_map(|a| {
+            let title = a["name"].as_str()?.trim();
+            let percent = percents.get(&a["internal_key"].as_u64()?.to_string())?.as_f64()? as f32;
+            (!title.is_empty()).then(|| (title.to_string(), percent.clamp(0.0, 100.0)))
+        })
+        .collect::<Vec<_>>();
+    (!titled.is_empty()).then_some(titled)
+}
+
 fn parse_global(json: &Value) -> Option<Percents> {
     let list = json.get("achievementpercentages")?.get("achievements")?.as_array()?;
     Some(
@@ -114,6 +148,30 @@ fn parse_global(json: &Value) -> Option<Percents> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_titles_and_percentages_from_the_achievements_page() {
+        // The page's shape, trimmed: queryData is itself a JSON string.
+        let queries = json!({ "mutations": [], "queries": [
+            { "queryKey": ["achievements", 1174180, "schema_v2"], "state": { "data": { "appid": 1174180, "groups": [
+                { "id": 0, "achievements": [
+                    { "internal_key": 25856, "api_name": "Achievement1", "name": "Back in the Mud", "hidden": true },
+                    { "internal_key": 25858, "api_name": "Achievement2", "name": "Just a Scratch" },
+                    { "internal_key": 99, "api_name": "NoPercent", "name": "Never Counted" }
+                ]}
+            ]}}},
+            { "queryKey": ["achievements", 1174180, "globalpercentages"], "state": { "data": { "percentages": {
+                "25856": 72.69999694824219, "25858": 85.5
+            }}}}
+        ]});
+        let page = json!({ "route": "/achievements/:appid", "renderContext": { "queryData": queries.to_string() } });
+        let html = format!(r#"<html><script type="application/json" id="valve-ssr-data" nonce="x">{page}</script></html>"#);
+        assert_eq!(
+            parse_achievements_page(&html).unwrap(),
+            [("Back in the Mud".to_string(), 72.7), ("Just a Scratch".to_string(), 85.5)]
+        );
+        assert!(parse_achievements_page("<html>no data</html>").is_none());
+    }
 
     #[test]
     fn reads_library_cache_lists_with_real_percentages() {

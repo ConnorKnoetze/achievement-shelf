@@ -5,6 +5,7 @@ pub mod epic;
 pub mod gog;
 pub mod psn;
 pub mod retro;
+pub mod rockstar;
 pub mod steam;
 pub mod ubisoft;
 pub mod xbox;
@@ -12,6 +13,7 @@ pub mod xbox;
 mod accounts;
 mod browser;
 mod exophase;
+mod game_shelves;
 mod hello;
 mod icons;
 mod processes;
@@ -19,6 +21,7 @@ mod rarity;
 mod settings;
 mod share;
 mod store;
+mod webpage;
 mod watch;
 
 use std::collections::{HashMap, HashSet};
@@ -42,6 +45,7 @@ use gog::GogPaths;
 use psn::Psn;
 use rarity::RarityCache;
 use retro::Retro;
+use rockstar::Rockstar;
 use settings::{Settings, Theme, TrophyKey, MAX_LEVELS, MAX_PER_ROW, MAX_SCALE, MIN_PER_ROW, MIN_SCALE};
 use steam::SteamPaths;
 use ubisoft::UbisoftPaths;
@@ -55,6 +59,7 @@ const SLOT_WIDTH: f64 = 76.0;
 const ROW_HEIGHT: f64 = 128.0;
 const PICKER_LABEL: &str = "picker";
 const SETTINGS_LABEL: &str = "settings";
+const EXPORTER_LABEL: &str = "exporter";
 const UPDATE_LABEL: &str = "updater";
 /// Sent to the update window with an [`UpdateStatus`].
 const UPDATE_EVENT: &str = "update-status";
@@ -108,6 +113,8 @@ struct AppState {
     epic: epic::Waker,
     /// Wakes the thread that syncs PlayStation.
     psn: psn::Waker,
+    /// Wakes the thread that syncs Rockstar Games.
+    rockstar: rockstar::Waker,
     /// Until when the settings window may show hidden games again, after Windows Hello
     /// verified the user (`hidden_games`).
     hidden_unlocked_until: Mutex<Option<Instant>>,
@@ -163,9 +170,14 @@ struct PickerItem {
     #[serde(flatten)]
     achievement: Achievement,
     game_name: String,
-    /// A trophy from a game the user hid: sent only so the rails can show it, never listed.
+    /// For a game on more than one launcher, the key the picker lists all of them under (see
+    /// [`achievement::game_groups`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
+    /// A trophy from a game the user hid: sent only so the rails can show it, never listed. Not
+    /// named `hidden`, which the flattened achievement already uses for secret achievements.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    hidden: bool,
+    game_hidden: bool,
 }
 
 #[derive(Serialize)]
@@ -285,6 +297,11 @@ async fn load_unlocked(data_dir: PathBuf) -> Result<Unlocked, String> {
             unlocked.playtimes.extend(psn.playtimes());
             psn_rarities = psn.rarities();
         }
+        if let Some(rockstar) = Rockstar::locate(&data_dir) {
+            unlocked.launchers.push(Source::Rockstar);
+            unlocked.achievements.extend(rockstar.load_all());
+            unlocked.names.extend(rockstar.names());
+        }
         if let Some(emulators) = Emulators::locate(&data_dir) {
             unlocked.launchers.extend(emulators.sources());
             let mut trophies = emulators.load_all();
@@ -384,6 +401,7 @@ fn fallback_name(source: Source, game_id: &str) -> String {
         Source::Psn => format!("PlayStation game {game_id}"),
         Source::Rpcs3 | Source::Shadps4 => format!("PlayStation game {game_id}"),
         Source::Xenia => format!("Xbox 360 game {game_id}"),
+        Source::Rockstar => format!("Rockstar game {game_id}"),
     }
 }
 
@@ -499,6 +517,16 @@ async fn get_unlocked(state: State<'_, AppState>) -> Result<PickerData, String> 
     let settings = state.settings.lock().unwrap().clone();
     let hidden_games: HashSet<&String> = settings.hidden_games.iter().collect();
     let trophies: Vec<&TrophyKey> = settings.trophy_levels.iter().flatten().collect();
+    let groups = {
+        let names = state.names.lock().unwrap();
+        // Placeholder names such as "Epic game" say nothing about which game it is.
+        let games: HashMap<String, String> = achievements
+            .iter()
+            .filter_map(|a| Some((a.game_key(), names.get(&a.game_key())?.clone())))
+            .filter(|(_, name)| !name.is_empty())
+            .collect();
+        achievement::game_groups(games)
+    };
     let items = achievements
         .into_iter()
         .filter_map(|achievement| {
@@ -506,7 +534,8 @@ async fn get_unlocked(state: State<'_, AppState>) -> Result<PickerData, String> 
             if hidden && !trophies.iter().any(|key| key.matches(&achievement)) {
                 return None;
             }
-            Some(PickerItem { game_name: game_name(&state, &achievement), achievement, hidden })
+            let group = groups.get(&achievement.game_key()).cloned();
+            Some(PickerItem { game_name: game_name(&state, &achievement), group, achievement, game_hidden: hidden })
         })
         .collect();
     Ok(PickerData {
@@ -580,12 +609,15 @@ fn move_trophies(app: AppHandle, state: State<'_, AppState>, levels: Vec<Vec<Tro
     Ok(())
 }
 
-/// Hides a game from the picker. Showing it again takes Windows Hello, in the settings window.
+/// Hides a game from the picker: every launcher's copy of it, for a game the picker lists once
+/// for several launchers. Showing it again takes Windows Hello, in the settings window.
 #[tauri::command]
-fn hide_game(app: AppHandle, state: State<'_, AppState>, game_key: String) {
+fn hide_game(app: AppHandle, state: State<'_, AppState>, game_keys: Vec<String>) {
     {
         let mut settings = state.settings.lock().unwrap();
-        settings.set_game_hidden(game_key, true);
+        for game_key in game_keys {
+            settings.set_game_hidden(game_key, true);
+        }
         settings.save(&state.settings_path);
     }
     let _ = app.emit(watch::UPDATED_EVENT, ());
@@ -688,6 +720,270 @@ fn clear_trophies(app: AppHandle, state: State<'_, AppState>) {
 #[tauri::command]
 async fn open_trophy_picker(app: AppHandle) -> Result<(), String> {
     open_picker(&app).map_err(|e| e.to_string())
+}
+
+/// Shows the tray menu at the pointer, in place of the webview's own right-click menu. Over a
+/// trophy, the menu starts with an item that removes it.
+#[tauri::command]
+fn show_shelf_menu(window: tauri::Window, tray: State<'_, TrayItems>, trophy: Option<TrophyKey>) -> Result<(), String> {
+    let menu = if trophy.is_some() { &tray.trophy_menu } else { &tray.menu };
+    *tray.menu_trophy.lock().unwrap() = trophy;
+    window.popup_menu(menu).map_err(|e| e.to_string())
+}
+
+/// Asks the shelf for a picture of itself to post to Steam (`post_shelf_to_steam`).
+const STEAM_POST_EVENT: &str = "steam-post-requested";
+
+/// Posts `png` (base64), the shelf's picture of itself, to the user's Steam profile as artwork,
+/// replacing the pictures posted before, then opens Steam's showcase settings. Returns the
+/// artwork's page.
+#[tauri::command]
+async fn post_shelf_to_steam(app: AppHandle, state: State<'_, AppState>, png: String) -> Result<String, String> {
+    let png = decode_base64(&png)?;
+    let pictures = vec![steam::community::Artwork { png, title: None }];
+    let urls = steam::community::post(&app, &state.data_dir, pictures, |_, _| {}).await?;
+    Ok(urls.into_iter().next().unwrap_or_default())
+}
+
+fn decode_base64(text: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(text).map_err(|e| format!("The picture couldn't be read: {e}"))
+}
+
+/// Told to the exporter before each picture of a set is uploaded to Steam.
+const STEAM_POST_PROGRESS_EVENT: &str = "steam-post-progress";
+
+/// One picture from the exporter.
+#[derive(Deserialize)]
+struct ExportImage {
+    /// What it is called: its file name when saved, its title when posted.
+    name: String,
+    /// PNG, base64.
+    png: String,
+}
+
+/// Posts the exporter's pictures to the user's Steam profile as one set, which replaces the set
+/// posted before, then opens Steam's showcase settings. Returns the artworks' pages.
+#[tauri::command]
+async fn post_images_to_steam(app: AppHandle, state: State<'_, AppState>, images: Vec<ExportImage>) -> Result<Vec<String>, String> {
+    let pictures = images
+        .into_iter()
+        .map(|image| Ok(steam::community::Artwork { png: decode_base64(&image.png)?, title: Some(image.name) }))
+        .collect::<Result<Vec<_>, String>>()?;
+    let progress_app = app.clone();
+    steam::community::post(&app, &state.data_dir, pictures, move |done, total| {
+        let _ = progress_app.emit_to(EXPORTER_LABEL, STEAM_POST_PROGRESS_EVENT, (done, total));
+    })
+    .await
+}
+
+/// A file name for a picture called `name`: the characters Windows refuses taken out.
+fn export_file_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c })
+        .take(100)
+        .collect();
+    let cleaned = cleaned.trim().trim_end_matches('.').trim();
+    if cleaned.is_empty() { "Achievement Shelf".into() } else { cleaned.to_string() }
+}
+
+/// Asks where to save the exporter's pictures (a file for one, a folder for several) and saves
+/// them as PNGs there. Returns where they went, or `None` when the user cancelled.
+#[tauri::command]
+async fn save_export_images(app: AppHandle, images: Vec<ExportImage>) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let files = images
+        .into_iter()
+        .map(|image| Ok((export_file_name(&image.name), decode_base64(&image.png)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    let Some(first_name) = files.first().map(|(name, _)| name.clone()) else { return Err("There's no picture to save.".into()) };
+    let parent = app.get_webview_window(EXPORTER_LABEL);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = app.dialog().file();
+        if let Some(window) = &parent {
+            dialog = dialog.set_parent(window);
+        }
+        if files.len() == 1 {
+            let Some(chosen) = dialog.add_filter("PNG image", &["png"]).set_file_name(format!("{first_name}.png")).blocking_save_file()
+            else {
+                return Ok(None);
+            };
+            let mut path = chosen.into_path().map_err(|e| e.to_string())?;
+            if path.extension().is_none() {
+                path.set_extension("png");
+            }
+            std::fs::write(&path, &files[0].1).map_err(|e| format!("The picture couldn't be saved: {e}"))?;
+            return Ok(Some(path.display().to_string()));
+        }
+        let Some(chosen) = dialog.set_title("Choose a folder for the pictures").blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let dir = chosen.into_path().map_err(|e| e.to_string())?;
+        let mut used = HashSet::new();
+        for (name, png) in &files {
+            // Pictures with the same name are numbered rather than saved over each other.
+            let mut file = format!("{name}.png");
+            let mut n = 2;
+            while !used.insert(file.to_lowercase()) {
+                file = format!("{name} ({n}).png");
+                n += 1;
+            }
+            std::fs::write(dir.join(&file), png).map_err(|e| format!("{file} couldn't be saved: {e}"))?;
+        }
+        Ok(Some(dir.display().to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The saved game shelves, for the exporter.
+#[tauri::command]
+fn list_game_shelves(state: State<'_, AppState>) -> Vec<game_shelves::GameShelf> {
+    game_shelves::list(&state.data_dir)
+}
+
+/// Saves a game shelf from the exporter, and returns it as saved (with its id when it is new).
+#[tauri::command]
+fn save_game_shelf(state: State<'_, AppState>, shelf: game_shelves::GameShelf) -> Result<game_shelves::GameShelf, String> {
+    game_shelves::save(&state.data_dir, shelf, icons::is_store_art_url)
+}
+
+#[tauri::command]
+fn delete_game_shelf(state: State<'_, AppState>, id: String) {
+    game_shelves::delete(&state.data_dir, &id);
+}
+
+/// A game shelf with its achievements as the shelf draws them.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GameShelfView {
+    shelf: game_shelves::GameShelf,
+    /// The achievements on each level, top first; ones no longer found on this PC are left out.
+    levels: Vec<Vec<ShelfItem>>,
+    /// The game's banner as a `data:` URL, when it has one.
+    banner: Option<String>,
+    game_name: String,
+    /// Minutes played across the game's copies, when their launchers record it.
+    playtime: Option<u32>,
+}
+
+/// The game shelf `id` with its achievements filled in, for the exporter to draw.
+#[tauri::command]
+async fn get_game_shelf_view(state: State<'_, AppState>, id: String) -> Result<GameShelfView, String> {
+    let shelf = game_shelves::list(&state.data_dir)
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or("That game shelf no longer exists.")?;
+    let Unlocked { achievements, names, covers, playtimes, trophy_lists, .. } = load_unlocked(state.data_dir.clone()).await?;
+    let found: Vec<Vec<Achievement>> = shelf
+        .levels
+        .iter()
+        .map(|level| level.iter().filter_map(|key| achievements.iter().find(|a| key.matches(a)).cloned()).collect())
+        .collect();
+    let level_sizes: Vec<usize> = found.iter().map(Vec::len).collect();
+    let mut items: Vec<Achievement> = found.into_iter().flatten().collect();
+    resolve_names(&state, names, &items.iter().collect::<Vec<_>>()).await;
+    state.rarity.fill(&state.client, &mut items).await;
+    let known_names = state.names.lock().unwrap().clone();
+    state.rarity.fill_emulators(&state.client, &mut items, &known_names, &trophy_lists).await;
+
+    // The game's art comes from its first copy that has some.
+    let mut banner = None;
+    for key in &shelf.game_keys {
+        let Some((source, game_id)) = key.split_once(':') else { continue };
+        let Ok(source) = serde_json::from_value::<Source>(serde_json::Value::String(source.into())) else { continue };
+        banner = icons::banner_data_url(&state.client, &state.cache_dir, source, game_id, covers.get(key).map(String::as_str)).await;
+        if banner.is_some() {
+            break;
+        }
+    }
+    let game_name = items.first().map(|a| game_name(&state, a)).unwrap_or_else(|| shelf.name.clone());
+    let played: u32 = shelf.game_keys.iter().filter_map(|key| playtimes.get(key)).sum();
+    let mut items = shelf_items(&state, items).await.into_iter();
+    let levels = level_sizes.into_iter().map(|size| items.by_ref().take(size).collect()).collect();
+    Ok(GameShelfView { shelf, levels, banner, game_name, playtime: (played > 0).then_some(played) })
+}
+
+/// The pictures on the game's Steam store page, to choose a game shelf's backdrop from.
+#[tauri::command]
+async fn get_store_art(state: State<'_, AppState>, source: Source, game_id: String) -> Result<Vec<icons::StoreArt>, String> {
+    Ok(icons::store_art(&state.client, &state.cache_dir, source, &game_id).await)
+}
+
+/// A store art picture as a `data:` URL, or `None` when it isn't one or can't be downloaded.
+#[tauri::command]
+async fn get_store_image(state: State<'_, AppState>, url: String) -> Result<Option<String>, String> {
+    Ok(icons::store_image(&state.client, &state.cache_dir, &url).await)
+}
+
+/// Keeps a picture the user chose (base64) as a game shelf backdrop. Returns its name.
+#[tauri::command]
+async fn save_backdrop(state: State<'_, AppState>, image: String) -> Result<String, String> {
+    // Base64 is a third larger than the bytes it holds.
+    if image.len() > game_shelves::MAX_BACKDROP_BYTES / 3 * 4 + 4 {
+        return Err("That picture is too large; choose one under 25 MB.".into());
+    }
+    let bytes = decode_base64(&image)?;
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || game_shelves::save_backdrop(&data_dir, &bytes)).await.map_err(|e| e.to_string())?
+}
+
+/// A kept backdrop as a `data:` URL, or `None` when it is gone.
+#[tauri::command]
+async fn get_backdrop(state: State<'_, AppState>, name: String) -> Result<Option<String>, String> {
+    let data_dir = state.data_dir.clone();
+    let bytes = tauri::async_runtime::spawn_blocking(move || game_shelves::read_backdrop(&data_dir, &name))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(bytes.map(|bytes| icons::data_url(&bytes)))
+}
+
+/// One picture drawn by the shelf's "Preview Steam pictures" (dev builds only).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SteamPreview {
+    per_row: u32,
+    trophy_rows: u32,
+    rows: u32,
+    width: u32,
+    height: u32,
+    /// PNG, base64.
+    png: String,
+}
+
+/// Saves the pictures from "Preview Steam pictures" in a folder, with a page showing each at the
+/// widths Steam shows artwork at, and opens the page. Returns the folder.
+#[tauri::command]
+fn save_steam_previews(images: Vec<SteamPreview>) -> Result<String, String> {
+    use base64::Engine;
+    let dir = std::env::temp_dir().join("achievement-shelf-steam-preview");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut figures = String::new();
+    for image in &images {
+        let levels = image.trophy_rows + image.rows;
+        let name = format!("{:02}-per-row_{}-trophy_{}-recent.png", image.per_row, image.trophy_rows, image.rows);
+        let png = base64::engine::general_purpose::STANDARD.decode(&image.png).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(&name), png).map_err(|e| e.to_string())?;
+        figures.push_str(&format!(
+            "<section><h2>{} per row · {levels} levels ({} trophy, {} recent) · {}×{} px</h2>             <div class=\"pair\"><figure><figcaption>Featured Artwork Showcase · 630 px</figcaption>             <img src=\"{name}\" width=\"630\"></figure>             <figure><figcaption>Artwork Showcase · 506 px</figcaption><img src=\"{name}\" width=\"506\"></figure></div></section>",
+            image.per_row, image.trophy_rows, image.rows, image.width, image.height
+        ));
+    }
+    // Steam profile colours, so the frame is judged against what surrounds it there.
+    let page = format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>Steam pictures</title><style>\
+         body{{margin:0;padding:24px;background:#1b2838;color:#c7d5e0;font:13px 'Segoe UI',sans-serif}}\
+         section{{margin:0 0 32px}}h2{{font-size:14px;font-weight:600;color:#fff;margin:0 0 8px}}\
+         .pair{{display:flex;gap:24px;align-items:flex-start}}figure{{margin:0;padding:10px;background:rgba(0,0,0,.3)}}\
+         figcaption{{margin:0 0 6px;color:#8f98a0}}img{{display:block;height:auto}}</style>{figures}"
+    );
+    let index = dir.join("index.html");
+    std::fs::write(&index, page).map_err(|e| e.to_string())?;
+    // Opened by the shell, so it goes to the default browser.
+    let _ = std::process::Command::new("explorer").arg(&index).spawn();
+    Ok(dir.display().to_string())
 }
 
 #[tauri::command]
@@ -852,21 +1148,39 @@ async fn share_drag(
     // The OS drag loop blocks until the drop, and must run on the UI thread.
     let target = window.clone();
     window
-        .run_on_main_thread(move || match share::drag_file(&path, preview, over_shelf) {
-            Ok(share::DragEnd::Returned { x, y, swing }) => {
-                let at = ((x - origin.x) as f64 / pixel_ratio, (y - origin.y) as f64 / pixel_ratio);
-                let _ = target.emit_to(target.label(), SHARE_RETURNED_EVENT, ShareReturned { x: at.0, y: at.1, swing });
-            }
-            ended => {
-                if let Err(e) = ended {
-                    eprintln!("achievement-shelf: could not drag out the achievement: {e}");
+        .run_on_main_thread(move || {
+            let started = target.clone();
+            let on_start = move || {
+                let _ = started.emit_to(started.label(), SHARE_STARTED_EVENT, ());
+            };
+            match share::drag_file(&path, preview, over_shelf, on_start) {
+                Ok(share::DragEnd::Returned { x, y, swing }) => {
+                    // The shelf takes the mouse at once rather than at the hit test's next poll,
+                    // so the slab carried there again follows the cursor from the start.
+                    let _ = target.set_ignore_cursor_events(false);
+                    let at = ((x - origin.x) as f64 / pixel_ratio, (y - origin.y) as f64 / pixel_ratio);
+                    let _ = target.emit_to(target.label(), SHARE_RETURNED_EVENT, ShareReturned { x: at.0, y: at.1, swing });
                 }
-                let _ = target.emit_to(target.label(), SHARE_ENDED_EVENT, ());
+                ended => {
+                    if let Err(e) = ended {
+                        eprintln!("achievement-shelf: could not drag out the achievement: {e}");
+                    }
+                    let _ = target.emit_to(target.label(), SHARE_ENDED_EVENT, ());
+                }
             }
         })
         .map_err(|e| e.to_string())
 }
 
+/// Called by the shelf once it draws a slab brought back to it; the slab carried off the shelf
+/// until then goes.
+#[tauri::command]
+fn share_drag_shown() {
+    share::release_carrier();
+}
+
+/// Sent to the shelf once the slab dragged out is carried off it, so it stops drawing its own.
+const SHARE_STARTED_EVENT: &str = "share-drag-started";
 /// Sent to the shelf when a slab dragged out is brought back over it with the button down.
 const SHARE_RETURNED_EVENT: &str = "share-drag-returned";
 /// Sent to the shelf when a drag out ends anywhere else: dropped, cancelled or failed.
@@ -1036,12 +1350,22 @@ fn open_picker(app: &AppHandle) -> tauri::Result<()> {
     open_window(app, PICKER_LABEL, "picker.html", "Choose trophies", (860.0, 640.0), (520.0, 360.0))
 }
 
+fn open_exporter(app: &AppHandle) -> tauri::Result<()> {
+    open_window(app, EXPORTER_LABEL, "exporter.html", "Export shelf pictures", (1180.0, 760.0), (900.0, 560.0))
+}
+
 fn open_settings(app: &AppHandle) -> tauri::Result<()> {
     open_window(app, SETTINGS_LABEL, "settings.html", "Achievement Shelf settings", (420.0, 860.0), (380.0, 560.0))
 }
 
-/// Tray check items that mirror settings the settings window can also change.
+/// The tray menu, which the shelf also shows on right-click, and its check items that mirror
+/// settings the settings window can also change.
 struct TrayItems {
+    menu: Menu<tauri::Wry>,
+    /// The menu a trophy's right-click shows: the tray menu under an item that removes it.
+    trophy_menu: Menu<tauri::Wry>,
+    /// The trophy `trophy_menu` was last shown for.
+    menu_trophy: Mutex<Option<TrophyKey>>,
     on_top: CheckMenuItem<tauri::Wry>,
     autostart: CheckMenuItem<tauri::Wry>,
 }
@@ -1456,6 +1780,34 @@ fn psn_disconnect(app: AppHandle, state: State<'_, AppState>) {
     let _ = app.emit(watch::UPDATED_EVENT, ());
 }
 
+/// The signed-in Rockstar Games nickname, if any.
+#[tauri::command]
+async fn rockstar_account(state: State<'_, AppState>) -> Result<Option<rockstar::AccountView>, String> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || rockstar::account_view(&data_dir)).await.map_err(|e| e.to_string())
+}
+
+/// Signs in to Rockstar Games Social Club in a window of the app and starts syncing; returns the
+/// account.
+#[tauri::command]
+async fn rockstar_connect(app: AppHandle, state: State<'_, AppState>) -> Result<rockstar::AccountView, String> {
+    let account = rockstar::connect(&app, &state.data_dir).await?;
+    state.rockstar.sync_now();
+    Ok(account)
+}
+
+/// Stops a sign-in by closing its window.
+#[tauri::command]
+fn rockstar_cancel(app: AppHandle) {
+    rockstar::cancel_sign_in(&app);
+}
+
+#[tauri::command]
+fn rockstar_disconnect(app: AppHandle, state: State<'_, AppState>) {
+    rockstar::disconnect(&app, &state.data_dir);
+    let _ = app.emit(watch::UPDATED_EVENT, ());
+}
+
 #[tauri::command]
 fn set_start_with_windows(app: AppHandle, value: bool) -> Result<SettingsView, String> {
     set_autostart(&app, value)?;
@@ -1470,11 +1822,20 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
             app.state::<AppState>().xbox.sync_now();
             app.state::<AppState>().epic.sync_now();
             app.state::<AppState>().psn.sync_now();
+            app.state::<AppState>().rockstar.sync_now();
             let _ = app.emit(watch::UPDATED_EVENT, ());
         }
         "choose_trophies" => {
             if let Err(e) = open_picker(app) {
                 eprintln!("achievement-shelf: could not open the trophy picker: {e}");
+            }
+        }
+        "post_to_steam" => {
+            let _ = app.emit_to("main", STEAM_POST_EVENT, ());
+        }
+        "export" => {
+            if let Err(e) = open_exporter(app) {
+                eprintln!("achievement-shelf: could not open the exporter: {e}");
             }
         }
         "settings" => {
@@ -1491,7 +1852,22 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
                 eprintln!("achievement-shelf: {e}");
             }
         }
+        "remove_trophy" => {
+            let Some(key) = app.try_state::<TrayItems>().and_then(|tray| tray.menu_trophy.lock().unwrap().take()) else {
+                return;
+            };
+            let state = app.state::<AppState>();
+            {
+                let mut settings = state.settings.lock().unwrap();
+                settings.remove_trophy(&key);
+                settings.save(&state.settings_path);
+            }
+            let _ = app.emit(watch::UPDATED_EVENT, ());
+        }
         "preview_update" => preview_update_window(app.clone()),
+        "preview_steam" => {
+            let _ = app.emit_to("main", "steam-preview-requested", ());
+        }
         "quit" => app.exit(0),
         _ => {}
     }
@@ -1500,35 +1876,53 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
 fn build_tray(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
     let refresh = MenuItem::with_id(app, "refresh", "Refresh", true, None::<&str>)?;
     let choose_trophies = MenuItem::with_id(app, "choose_trophies", "Choose trophies...", true, None::<&str>)?;
+    let export = MenuItem::with_id(app, "export", "Export shelf pictures...", true, None::<&str>)?;
+    let post_to_steam = MenuItem::with_id(app, "post_to_steam", "Post shelf to Steam profile...", true, None::<&str>)?;
     let open_settings = MenuItem::with_id(app, "settings", "Settings...", true, None::<&str>)?;
     let on_top = CheckMenuItem::with_id(app, "on_top", "Keep above other windows", true, settings.on_top, None::<&str>)?;
     let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
     let autostart = CheckMenuItem::with_id(app, "autostart", "Start with Windows", true, autostart_enabled, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
+    // Dev builds never check for updates, so this is the way to see the update window.
+    let preview = if cfg!(debug_assertions) {
+        Some((
+            MenuItem::with_id(app, "preview_update", "Preview update window", true, None::<&str>)?,
+            MenuItem::with_id(app, "preview_steam", "Preview Steam pictures", true, None::<&str>)?,
+        ))
+    } else {
+        None
+    };
+    // The tray's items, after any the menu puts before them. Shared by both menus, so the check
+    // items stay in step.
+    let tray_items = |menu: &Menu<tauri::Wry>| -> tauri::Result<()> {
+        menu.append_items(&[
             &refresh,
             &PredefinedMenuItem::separator(app)?,
             &choose_trophies,
+            &export,
+            &post_to_steam,
             &open_settings,
             &on_top,
             &autostart,
             &PredefinedMenuItem::separator(app)?,
-            &quit,
-        ],
-    )?;
-    // Dev builds never check for updates, so this is the way to see the update window.
-    if cfg!(debug_assertions) {
-        let preview = MenuItem::with_id(app, "preview_update", "Preview update window", true, None::<&str>)?;
-        menu.insert_items(&[&preview, &PredefinedMenuItem::separator(app)?], 7)?;
-    }
+        ])?;
+        if let Some((update, steam)) = &preview {
+            menu.append_items(&[update, steam, &PredefinedMenuItem::separator(app)?])?;
+        }
+        menu.append(&quit)
+    };
+    let menu = Menu::new(app)?;
+    tray_items(&menu)?;
+    let remove_trophy = MenuItem::with_id(app, "remove_trophy", "Remove from trophies", true, None::<&str>)?;
+    let trophy_menu = Menu::with_items(app, &[&remove_trophy, &PredefinedMenuItem::separator(app)?])?;
+    tray_items(&trophy_menu)?;
 
+    // The shelf's right-click shows these same menus, and their events reach the same handler.
     let mut tray = TrayIconBuilder::with_id("main").tooltip("Achievement Shelf").menu(&menu);
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
-    app.manage(TrayItems { on_top, autostart });
+    app.manage(TrayItems { menu, trophy_menu, menu_trophy: Mutex::new(None), on_top, autostart });
     tray.on_menu_event(on_menu_event).build(app)?;
     Ok(())
 }
@@ -1814,6 +2208,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?;
             let data_dir = app.path().app_data_dir()?;
@@ -1846,6 +2241,10 @@ pub fn run() {
                 let _ = handle.emit(watch::UPDATED_EVENT, ());
             });
             let handle = app.handle().clone();
+            let rockstar = rockstar::spawn(app.handle().clone(), client.clone(), data_dir.clone(), move || {
+                let _ = handle.emit(watch::UPDATED_EVENT, ());
+            });
+            let handle = app.handle().clone();
             let psn = psn::spawn(app.handle().clone(), client.clone(), data_dir.clone(), move || {
                 let _ = handle.emit(watch::UPDATED_EVENT, ());
             });
@@ -1872,6 +2271,7 @@ pub fn run() {
                 xbox,
                 epic,
                 psn,
+                rockstar,
             });
             apply_theme(app.handle(), settings.theme);
             let window = app.get_webview_window("main").expect("main window is defined in tauri.conf.json");
@@ -1909,10 +2309,24 @@ pub fn run() {
             show_hidden_game,
             lock_hidden_games,
             open_trophy_picker,
+            show_shelf_menu,
             set_hit_rect,
+            post_shelf_to_steam,
+            post_images_to_steam,
+            save_export_images,
+            list_game_shelves,
+            save_game_shelf,
+            delete_game_shelf,
+            get_game_shelf_view,
+            get_store_art,
+            get_store_image,
+            save_backdrop,
+            get_backdrop,
+            save_steam_previews,
             prepare_share,
             forget_shares,
             share_drag,
+            share_drag_shown,
             get_settings,
             change_shelf_rows,
             change_shelf_per_row,
@@ -1938,8 +2352,37 @@ pub fn run() {
             psn_account,
             psn_connect,
             psn_cancel,
-            psn_disconnect
+            psn_disconnect,
+            rockstar_account,
+            rockstar_connect,
+            rockstar_cancel,
+            rockstar_disconnect
         ])
         .run(tauri::generate_context!())
         .expect("error while running Achievement Shelf");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_secret_achievement_is_not_a_hidden_game() {
+        let achievement = Achievement {
+            source: Source::Rockstar,
+            game_id: "rdr2".into(),
+            api_name: "1".into(),
+            title: "Back in the Mud".into(),
+            description: String::new(),
+            hidden: true,
+            icon: String::new(),
+            unlocked_at: 1,
+            rarity: None,
+            platinum: false,
+        };
+        let item = PickerItem { achievement, game_name: String::new(), group: None, game_hidden: false };
+        let json = serde_json::to_value(&item).unwrap();
+        assert_eq!(json["hidden"], true, "the achievement's own flag");
+        assert!(json.get("gameHidden").is_none(), "only sent for hidden games");
+    }
 }

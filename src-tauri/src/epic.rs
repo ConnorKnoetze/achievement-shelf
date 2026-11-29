@@ -24,7 +24,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::achievement::{crown_platinum, game_key, parse_utc_time, Achievement, Source};
-use crate::{accounts, store};
+use crate::{accounts, store, webpage};
 
 /// The Epic Games Launcher's public OAuth client, `client id:secret` in base64, as shipped in
 /// the launcher and used by other launchers and trackers.
@@ -396,19 +396,6 @@ fn webview_dir(data_dir: &Path) -> PathBuf {
     data_dir.join(WEBVIEW_DIR)
 }
 
-/// Runs `js` in `window` and returns its value. The script must return its result directly; a
-/// promise comes back empty.
-fn eval(window: &WebviewWindow, js: &str) -> Result<Value, String> {
-    let (tx, rx) = mpsc::channel();
-    window
-        .eval_with_callback(js, move |out| {
-            let _ = tx.send(out);
-        })
-        .map_err(|e| e.to_string())?;
-    let out = rx.recv_timeout(Duration::from_secs(10)).map_err(|_| "the Epic window didn't answer".to_string())?;
-    Ok(serde_json::from_str(&out).unwrap_or(Value::Null))
-}
-
 /// The hidden store window, opened and loaded, with any check Epic asks for passed.
 fn store_window(app: &AppHandle, data_dir: &Path) -> Result<WebviewWindow, String> {
     let window = match app.get_webview_window(STORE_LABEL) {
@@ -432,7 +419,7 @@ fn wait_for_store(window: &WebviewWindow) -> Result<(), String> {
     let started = Instant::now();
     let mut shown = false;
     while started.elapsed() < STORE_TIMEOUT {
-        let state = eval(window, "[location.hostname, document.readyState, document.title].join('|')").unwrap_or_default();
+        let state = webpage::eval(window, "[location.hostname, document.readyState, document.title].join('|')").unwrap_or_default();
         let state = state.as_str().unwrap_or_default();
         let mut parts = state.splitn(3, '|');
         let (host, ready, title) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
@@ -455,12 +442,9 @@ fn wait_for_store(window: &WebviewWindow) -> Result<(), String> {
     Err("Epic's store didn't load.".into())
 }
 
-static NEXT_QUERY: AtomicU64 = AtomicU64::new(1);
-
 /// Runs a GraphQL query from inside the store page, so it carries the page's session and passes
 /// Epic's bot check like the store itself.
 fn graphql(window: &WebviewWindow, access_token: Option<&str>, query: &str, variables: &Value) -> Result<Value, String> {
-    let id = NEXT_QUERY.fetch_add(1, Ordering::SeqCst);
     let body = serde_json::to_string(&json!({ "query": query, "variables": variables })).map_err(|e| e.to_string())?;
     // Both values go in as JSON string literals, so nothing in them can break out of the script.
     let body = serde_json::to_string(&body).map_err(|e| e.to_string())?;
@@ -469,33 +453,16 @@ fn graphql(window: &WebviewWindow, access_token: Option<&str>, query: &str, vari
         Some(token) => format!(",'Authorization':{}", serde_json::to_string(&format!("bearer {token}")).map_err(|e| e.to_string())?),
         None => String::new(),
     };
-    let start = format!(
-        "(function(){{var s=window.__shelf=window.__shelf||{{}};\
-         fetch('/graphql',{{method:'POST',credentials:'include',headers:{{'Content-Type':'application/json'{auth}}},body:{body}}})\
-         .then(function(r){{return r.text().then(function(t){{s[{id}]={{status:r.status,body:t}};}});}})\
-         .catch(function(e){{s[{id}]={{status:0,body:String(e)}};}});return true;}})()"
-    );
-    eval(window, &start)?;
-    let collect = format!("(function(){{var s=window.__shelf||{{}};var r=s[{id}];if(!r)return null;delete s[{id}];return r;}})()");
-    let started = Instant::now();
-    while started.elapsed() < QUERY_TIMEOUT {
-        std::thread::sleep(Duration::from_millis(300));
-        let answer = eval(window, &collect)?;
-        if answer.is_null() {
-            continue;
-        }
-        let status = answer["status"].as_u64().unwrap_or(0);
-        let body = answer["body"].as_str().unwrap_or_default();
-        if status != 200 {
-            return Err(format!("Epic's store answered {status}: {}", body.chars().take(600).collect::<String>()));
-        }
-        let parsed: Value = serde_json::from_str(body).map_err(|_| "Epic's store gave an unexpected answer".to_string())?;
-        if let Some(error) = parsed["errors"].as_array().and_then(|e| e.first()) {
-            eprintln!("achievement-shelf: Epic: GraphQL said {}", text(&error["message"]));
-        }
-        return Ok(parsed);
+    let request = format!("fetch('/graphql',{{method:'POST',credentials:'include',headers:{{'Content-Type':'application/json'{auth}}},body:{body}}})");
+    let answer = webpage::fetch(window, &request, QUERY_TIMEOUT).map_err(|e| format!("Epic's store: {e}"))?;
+    if answer.status != 200 {
+        return Err(format!("Epic's store answered {}: {}", answer.status, answer.body.chars().take(600).collect::<String>()));
     }
-    Err("Epic's store didn't answer in time".into())
+    let parsed: Value = serde_json::from_str(&answer.body).map_err(|_| "Epic's store gave an unexpected answer".to_string())?;
+    if let Some(error) = parsed["errors"].as_array().and_then(|e| e.first()) {
+        eprintln!("achievement-shelf: Epic: GraphQL said {}", text(&error["message"]));
+    }
+    Ok(parsed)
 }
 
 /// One aliased field per item, each with its own variable, so values never go in the query text.

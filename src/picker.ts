@@ -5,7 +5,7 @@ import { formatDuration, formatPlaytime } from "./playtime";
 import { gradeLabel, platinumLabel, rarityTier } from "./rarity";
 import { slidingSeg } from "./seg";
 
-type Source = "steam" | "gog" | "ubisoft" | "ea" | "retro" | "xbox" | "epic" | "psn" | "rpcs3" | "shadps4" | "xenia";
+type Source = "steam" | "gog" | "ubisoft" | "ea" | "retro" | "xbox" | "epic" | "psn" | "rpcs3" | "shadps4" | "xenia" | "rockstar";
 type Launcher = Source | "all";
 type View = "games" | "achievements";
 type Sort = "newest" | "rarest" | "platinum";
@@ -27,8 +27,10 @@ interface PickerItem {
   /** The achievement that completed its game. */
   platinum: boolean;
   gameName: string;
+  /** For a game on more than one launcher, the key the picker lists them all under. */
+  group?: string;
   /** A trophy from a hidden game: sent only so the rails can show it, never listed. */
-  hidden?: boolean;
+  gameHidden?: boolean;
 }
 
 interface PickerData {
@@ -62,12 +64,21 @@ interface TrophyKey {
   apiName: string;
 }
 
-/** One game in the catalog: its achievements (newest first) and those the filters keep. */
-interface Game {
+/** One launcher's copy of a game. */
+interface GameCopy {
   key: string;
   source: Source;
   gameId: string;
+}
+
+/**
+ * One game in the catalog: its achievements (newest first) and those the filters keep. A game
+ * on several launchers is one game here, with a copy for each.
+ */
+interface Game {
+  key: string;
   name: string;
+  copies: GameCopy[];
   items: PickerItem[];
   matches: PickerItem[];
 }
@@ -88,6 +99,7 @@ const LAUNCHERS: { value: Launcher; label: string; missing?: string; optional?: 
   { value: "xbox", label: "Xbox", missing: "Sign in to Xbox in Settings to see your unlocks here.", optional: true },
   { value: "epic", label: "Epic", missing: "Sign in to Epic Games in Settings to see your unlocks here.", optional: true },
   { value: "psn", label: "PlayStation", missing: "Sign in to PlayStation in Settings to see your trophies here.", optional: true },
+  { value: "rockstar", label: "Rockstar", missing: "Sign in to Rockstar Games in Settings to see your unlocks here.", optional: true },
   { value: "rpcs3", label: "RPCS3", missing: "Run RPCS3 once while Achievement Shelf is open so it can find its trophies.", optional: true },
   { value: "shadps4", label: "shadPS4", missing: "Run shadPS4 once while Achievement Shelf is open so it can find its trophies.", optional: true },
   { value: "xenia", label: "Xenia", missing: "Run Xenia once while Achievement Shelf is open so it can find its achievements.", optional: true },
@@ -95,6 +107,15 @@ const LAUNCHERS: { value: Launcher; label: string; missing?: string; optional?: 
 
 function sourceLabel(source: Source): string {
   return LAUNCHERS.find((l) => l.value === source)?.label ?? source;
+}
+
+/** Consoles Social Club tracks Rockstar games on, by their game id's suffix (`game_id` in rockstar.rs). */
+const ROCKSTAR_CONSOLES: Record<string, string> = { ps4: "PS4", ps5: "PS5", xboxone: "Xbox One", xboxsx: "Xbox Series" };
+
+/** The launcher of one copy of a game, naming the console for Rockstar's console copies. */
+function copyLabel(source: Source, gameId: string): string {
+  const platform = source === "rockstar" ? ROCKSTAR_CONSOLES[gameId.split("-")[1] ?? ""] : undefined;
+  return platform ? `${sourceLabel(source)} ${platform}` : sourceLabel(source);
 }
 /** Rarity filter chips, rarest last as the tiers climb; "ungraded" has no rarity data. */
 const TIERS: { value: string; label: string }[] = [
@@ -195,6 +216,10 @@ const coverCache = new Map<string, Promise<string | null>>();
 
 const gameKeyOf = (item: TrophyKey) => `${item.source}:${item.gameId}`;
 const keyOf = (item: TrophyKey) => `${gameKeyOf(item)}:${item.apiName}`;
+/** The game an item is listed under: its group, for a game on several launchers. */
+const groupKeyOf = (item: PickerItem) => item.group ?? gameKeyOf(item);
+/** The group each launcher's copy of a game is listed under, by game key. */
+let groupOfGame = new Map<string, string>();
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string) {
   const node = document.createElement(tag);
@@ -253,17 +278,38 @@ function iconFor(item: PickerItem): Promise<string | null> {
   return url;
 }
 
+/** The game's banner: the first of its copies, in order, that has one. */
 function coverFor(game: Game): Promise<string | null> {
   let url = coverCache.get(game.key);
   if (!url) {
-    url = invoke<string | null>("get_banner", {
-      source: game.source,
-      gameId: game.gameId,
-      cover: covers[game.key] ?? null,
-    }).catch(() => null);
+    url = (async () => {
+      for (const copy of game.copies) {
+        const found = await invoke<string | null>("get_banner", {
+          source: copy.source,
+          gameId: copy.gameId,
+          cover: covers[copy.key] ?? null,
+        }).catch(() => null);
+        if (found) return found;
+      }
+      return null;
+    })();
     coverCache.set(game.key, url);
   }
   return url;
+}
+
+/** "Steam", or "Steam + Rockstar" for a game on several launchers. */
+const platformsOf = (game: Game) => game.copies.map((c) => copyLabel(c.source, c.gameId)).join(" + ");
+
+/**
+ * Play time, per launcher for a game on several: "Steam 12 h · Rockstar 9 h". Not added up,
+ * since one launcher may count the same hours as another (Social Club does for Steam copies).
+ */
+function playtimeOf(game: Game, format: (minutes: number) => string): string | null {
+  const played = game.copies.filter((c) => playtimes[c.key]);
+  if (!played.length) return null;
+  if (game.copies.length === 1) return format(playtimes[played[0].key]);
+  return played.map((c) => `${copyLabel(c.source, c.gameId)} ${format(playtimes[c.key])}`).join(" · ");
 }
 
 /** A dark insert holding the icon, or the drawn cup when there is none. */
@@ -735,7 +781,10 @@ function updateChosen(levels: TrophyKey[][]) {
     card.setAttribute("aria-pressed", String(on));
   }
   const perGame = new Map<string, number>();
-  for (const key of keys) perGame.set(gameKeyOf(key), (perGame.get(gameKeyOf(key)) ?? 0) + 1);
+  for (const key of keys) {
+    const game = groupOfGame.get(gameKeyOf(key)) ?? gameKeyOf(key);
+    perGame.set(game, (perGame.get(game) ?? 0) + 1);
+  }
   for (const [gameKey, sticker] of stickers) stickerText(sticker, perGame.get(gameKey) ?? 0);
   hintEl.textContent = chosen.size ? HINT_PLACED : HINT_EMPTY;
   clearEl.disabled = chosen.size === 0;
@@ -772,7 +821,7 @@ function passes(item: PickerItem): boolean {
 
 /** Items of the games listed: all but the trophies of hidden games. */
 function shownItems(): PickerItem[] {
-  return items.filter((i) => !i.hidden);
+  return items.filter((i) => !i.gameHidden);
 }
 
 /** Items of the chosen launcher among those shown; everything in the list covers only these. */
@@ -785,12 +834,14 @@ function launcherItems(): PickerItem[] {
 function gamesOf(list: PickerItem[]): Game[] {
   const games = new Map<string, Game>();
   for (const item of list) {
-    const key = gameKeyOf(item);
+    const key = groupKeyOf(item);
     let game = games.get(key);
     if (!game) {
-      game = { key, source: item.source, gameId: item.gameId, name: item.gameName, items: [], matches: [] };
+      game = { key, name: item.gameName, copies: [], items: [], matches: [] };
       games.set(key, game);
     }
+    const copy = gameKeyOf(item);
+    if (!game.copies.some((c) => c.key === copy)) game.copies.push({ key: copy, source: item.source, gameId: item.gameId });
     game.items.push(item);
     if (passes(item)) game.matches.push(item);
   }
@@ -871,7 +922,7 @@ function renderControls() {
     button.setAttribute("aria-pressed", String(button.dataset.view === view));
   }
   const shown = shownItems();
-  const games = (source: Launcher) => new Set((source === "all" ? shown : shown.filter((i) => i.source === source)).map(gameKeyOf)).size;
+  const games = (source: Launcher) => new Set((source === "all" ? shown : shown.filter((i) => i.source === source)).map(groupKeyOf)).size;
   // Only the buttons are redrawn, so the sliding thumb stays and can glide to the new selection.
   for (const button of launchersEl.querySelectorAll("button")) button.remove();
   launchersEl.append(
@@ -969,13 +1020,14 @@ function renderSleeve(game: Game): HTMLButtonElement {
   stickers.set(game.key, sticker);
   const count = game.items.length;
   const filtered = achievementFiltersOn();
-  const source = sourceLabel(game.source);
+  const source = platformsOf(game);
   const meta = filtered ? `${game.matches.length} of ${count} match` : `${count} unlocked`;
   // The sleeve is narrow, so play time shows as a bare duration; the label spells it out.
-  const minutes = playtimes[game.key];
-  const shownMeta = minutes ? `${source} · ${meta} · ${formatDuration(minutes)}` : `${source} · ${meta}`;
+  const played = playtimeOf(game, formatDuration);
+  const shownMeta = played ? `${source} · ${meta} · ${played}` : `${source} · ${meta}`;
   sleeve.append(art, sticker, el("span", "sleeve-name", game.name), el("span", "sleeve-meta", shownMeta));
-  sleeve.setAttribute("aria-label", `${game.name}, ${source}, ${meta}${minutes ? `, ${formatPlaytime(minutes)}` : ""}`);
+  const spoken = playtimeOf(game, formatPlaytime);
+  sleeve.setAttribute("aria-label", `${game.name}, ${source}, ${meta}${spoken ? `, ${spoken}` : ""}`);
   sleeve.addEventListener("click", () => openGameView(game.key));
   return sleeve;
 }
@@ -1178,6 +1230,8 @@ function renderTile(item: PickerItem, showGame: boolean): HTMLButtonElement {
   const meta = el("span", "tile-meta", formatDate(item.unlockedAt));
   if (showGame) meta.append(` · ${item.gameName}`);
   const grades = el("span", "tile-grades");
+  // A game on several launchers lists every launcher's achievements together, so each says whose.
+  if (item.group) grades.append(el("span", "tile-platform", copyLabel(item.source, item.gameId)));
   if (item.platinum) grades.append(platinumLabel("grade tile-grade"));
   grades.append(gradeLabel(item.rarity, "grade tile-grade"));
   const foot = el("span", "tile-foot");
@@ -1226,9 +1280,9 @@ function renderGame(game: Game) {
   void showCover(img, game);
   const onShelf = game.items.filter((i) => chosen.has(keyOf(i))).length;
   const title = el("div", "game-title");
-  const meta = [sourceLabel(game.source), `${game.items.length} unlocked`];
-  const minutes = playtimes[game.key];
-  if (minutes) meta.push(formatPlaytime(minutes));
+  const meta = [platformsOf(game), `${game.items.length} unlocked`];
+  const played = playtimeOf(game, formatPlaytime);
+  if (played) meta.push(played);
   if (onShelf) meta.push(`${onShelf} on the shelf`);
   title.append(el("h2", "", game.name), el("p", "muted", meta.join(" · ")));
   const hide = el("button", "btn hide-game");
@@ -1301,12 +1355,12 @@ function render(toTop = false) {
  */
 async function hideGame(game: Game) {
   try {
-    await invoke("hide_game", { gameKey: game.key });
+    await invoke("hide_game", { gameKeys: game.copies.map((c) => c.key) });
   } catch (err) {
     showStatus(String(err));
     return;
   }
-  items = items.flatMap((i) => (gameKeyOf(i) !== game.key ? [i] : chosen.has(keyOf(i)) ? [{ ...i, hidden: true }] : []));
+  items = items.flatMap((i) => (groupKeyOf(i) !== game.key ? [i] : chosen.has(keyOf(i)) ? [{ ...i, gameHidden: true }] : []));
   itemsByKey = new Map(items.map((i) => [keyOf(i), i]));
   closeGameView();
   showStatus(`${game.name} is hidden. You can show it again in Settings.`);
@@ -1350,11 +1404,12 @@ async function load() {
   }
   const changed =
     data.items.length !== items.length ||
-    data.items.some((item, i) => keyOf(item) !== keyOf(items[i]) || !item.hidden !== !items[i].hidden);
+    data.items.some((item, i) => keyOf(item) !== keyOf(items[i]) || !item.gameHidden !== !items[i].gameHidden);
   showShelves(data.trophyRows, data.perRow, data.canAddTrophyRow, data.canRemoveTrophyRow);
   launchers = data.launchers;
   items = data.items;
   itemsByKey = new Map(items.map((i) => [keyOf(i), i]));
+  groupOfGame = new Map(items.flatMap((i) => (i.group ? [[gameKeyOf(i), i.group]] : [])));
   covers = data.covers ?? {};
   playtimes = data.playtimes ?? {};
   trophies = data.trophies;

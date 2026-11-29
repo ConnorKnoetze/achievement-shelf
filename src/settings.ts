@@ -87,6 +87,13 @@ const psnDisconnectEl = byId<HTMLButtonElement>("psn-disconnect");
 const psnSignedOutEl = byId<HTMLDivElement>("psn-signed-out");
 const psnHintEl = byId<HTMLSpanElement>("psn-hint");
 const psnConnectEl = byId<HTMLButtonElement>("psn-connect");
+const rockstarSignedInEl = byId<HTMLDivElement>("rockstar-signed-in");
+const rockstarUserEl = byId<HTMLSpanElement>("rockstar-user");
+const rockstarNotKeptEl = byId<HTMLSpanElement>("rockstar-not-kept");
+const rockstarDisconnectEl = byId<HTMLButtonElement>("rockstar-disconnect");
+const rockstarSignedOutEl = byId<HTMLDivElement>("rockstar-signed-out");
+const rockstarHintEl = byId<HTMLSpanElement>("rockstar-hint");
+const rockstarConnectEl = byId<HTMLButtonElement>("rockstar-connect");
 
 /** Levels drawn last time, so an added level can drop into place. */
 let drawn: { trophy: number; recent: number; perRow: number } | null = null;
@@ -473,6 +480,50 @@ psnDisconnectEl.addEventListener("click", async () => {
 invoke<string | null>("psn_account")
   .then(showPsn)
   .catch(() => showPsn(null));
+
+/** The signed-in Rockstar Games account, as `rockstar_account` and `rockstar_connect` return it. */
+interface RockstarAccount {
+  nickname: string;
+  /** Whether "Keep me signed in" was chosen; without it the sign-in ends on restart. */
+  keepSignedIn: boolean;
+}
+
+/** Shows the Rockstar Games account, or the button to sign in when there is none. */
+function showRockstar(account: RockstarAccount | null) {
+  rockstarSignedInEl.hidden = !account;
+  rockstarSignedOutEl.hidden = !!account;
+  rockstarUserEl.textContent = account?.nickname ?? "";
+  rockstarNotKeptEl.hidden = !account || account.keepSignedIn;
+}
+
+const ROCKSTAR_HINT = rockstarHintEl.textContent ?? "";
+/** Whether a sign-in window is open; the button then closes it. */
+let rockstarWaiting = false;
+rockstarConnectEl.addEventListener("click", async () => {
+  if (rockstarWaiting) {
+    void invoke("rockstar_cancel");
+    return;
+  }
+  rockstarWaiting = true;
+  rockstarConnectEl.textContent = "Cancel";
+  rockstarHintEl.textContent = 'Sign in in the Social Club window that opened, with "Keep me signed in" chosen.';
+  try {
+    showRockstar(await invoke<RockstarAccount>("rockstar_connect"));
+  } catch (err) {
+    if (String(err) !== "Sign-in cancelled.") showStatus(String(err));
+  } finally {
+    rockstarWaiting = false;
+    rockstarConnectEl.textContent = "Sign in";
+    rockstarHintEl.textContent = ROCKSTAR_HINT;
+  }
+});
+rockstarDisconnectEl.addEventListener("click", async () => {
+  await invoke("rockstar_disconnect").catch((err) => showStatus(String(err)));
+  showRockstar(null);
+});
+invoke<RockstarAccount | null>("rockstar_account")
+  .then(showRockstar)
+  .catch(() => showRockstar(null));
 
 drawHidden();
 // A game hidden in the picker meanwhile isn't in the list, so it goes out of sight until verified again.

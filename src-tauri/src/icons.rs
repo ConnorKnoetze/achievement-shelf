@@ -10,7 +10,7 @@ use base64::Engine;
 
 use crate::achievement::Source;
 use crate::ubisoft::{self, UbisoftPaths};
-use crate::{ea, emulators, epic, psn, retro, steam, xbox};
+use crate::{ea, emulators, epic, psn, retro, rockstar, steam, xbox};
 
 /// Steam serves achievement icons from these hosts. Newer icons exist only on the first.
 const STEAM_CDNS: [&str; 2] = [
@@ -117,6 +117,7 @@ fn locate(cache_dir: &Path, source: Source, game_id: &str, icon: &str) -> Option
         Source::Xbox => xbox::is_image_url(icon).then(|| hashed_image(&icons, "xbox", icon)),
         Source::Epic => epic::is_image_url(icon).then(|| hashed_image(&icons, "epic", icon)),
         Source::Psn => psn::is_image_url(icon).then(|| hashed_image(&icons, "psn", icon)),
+        Source::Rockstar => rockstar::is_image_url(icon).then(|| hashed_image(&icons, "rockstar", icon)),
         // Read from the game's archive or the emulator's saves instead; see `ubisoft_icon` and
         // `emulator_image`.
         Source::Ubisoft | Source::Rpcs3 | Source::Shadps4 | Source::Xenia => None,
@@ -203,15 +204,17 @@ pub async fn icon_data_url(
 /// Where the game's banner is cached and the URLs to try, or `None` if there is none or the
 /// values are unsafe. Steam banners come from the app id. `cover` is what the launcher's own
 /// files name: for GOG the store's `horizontalCover` URL template, which holds a `{formatter}`
-/// placeholder for the size; for Ubisoft the store background's URL. EA has none.
+/// placeholder for the size; for Ubisoft the store background's URL. EA has none. Rockstar games
+/// use their Steam store header.
 fn locate_banner(cache_dir: &Path, source: Source, game_id: &str, cover: Option<&str>) -> Option<(PathBuf, Vec<String>)> {
     let banners = cache_dir.join("banners");
+    let steam_header = |app_id: u32| {
+        let urls = STEAM_BANNER_HOSTS.iter().map(|host| format!("{host}/{app_id}/header.jpg")).collect();
+        (banners.join(format!("{app_id}.jpg")), urls)
+    };
     match source {
-        Source::Steam => {
-            let app_id: u32 = game_id.parse().ok()?;
-            let urls = STEAM_BANNER_HOSTS.iter().map(|host| format!("{host}/{app_id}/header.jpg")).collect();
-            Some((banners.join(format!("{app_id}.jpg")), urls))
-        }
+        Source::Steam => Some(steam_header(game_id.parse().ok()?)),
+        Source::Rockstar => Some(steam_header(rockstar::steam_app_id(game_id)?)),
         Source::Gog => {
             let (id, _) = cover?.strip_prefix(GOG_STORE_IMAGE_HOST)?.split_once("_{formatter}")?;
             if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -371,7 +374,7 @@ fn store(path: &Path, bytes: &[u8], what: &str) {
 
 /// Encodes an image as a `data:` URL, typed by its contents: a fallback URL may have
 /// served a different format than the cache file's extension names.
-fn data_url(bytes: &[u8]) -> String {
+pub fn data_url(bytes: &[u8]) -> String {
     let mime = if bytes.starts_with(b"\x89PNG") {
         "image/png"
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
@@ -380,6 +383,115 @@ fn data_url(bytes: &[u8]) -> String {
         "image/jpeg"
     };
     format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/*
+ * Store art: the large pictures on a game's Steam store page (its library hero, page background
+ * and screenshots), offered as the backdrop of a game shelf's exported picture. Only Steam's
+ * store has them by app id; Rockstar games use their Steam copy's. Other launchers' games use
+ * their banner instead.
+ */
+
+/// How long a game's list of store art is kept before the store is asked again.
+const STORE_ART_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+/// The most screenshots offered.
+const MAX_SCREENSHOTS: usize = 12;
+
+/// One picture from a game's store page.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreArt {
+    /// "hero", "background" or "screenshot".
+    pub kind: String,
+    pub url: String,
+    /// A smaller copy to show while choosing; the same as `url` when there is none.
+    pub thumb: String,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedStoreArt {
+    fetched_at: u64,
+    art: Vec<StoreArt>,
+}
+
+/// The Steam app whose store page has the game's art.
+fn store_app_id(source: Source, game_id: &str) -> Option<u32> {
+    match source {
+        Source::Steam => game_id.parse().ok(),
+        Source::Rockstar => rockstar::steam_app_id(game_id),
+        _ => None,
+    }
+}
+
+/// The app a store art URL belongs to, when it is one: an image under an app's folder on a
+/// Steam image host, as the store API names them.
+fn store_art_app(url: &str) -> Option<u32> {
+    let rest = STEAM_BANNER_HOSTS.iter().find_map(|host| url.strip_prefix(host)?.strip_prefix('/'))?;
+    let (app, path) = rest.split_once('/')?;
+    let safe = |c: char| c.is_ascii_alphanumeric() || "._-/?=&".contains(c);
+    (!path.is_empty() && !path.contains("..") && path.chars().all(safe)).then(|| app.parse().ok()).flatten()
+}
+
+/// Whether `url` is a picture from a Steam store page, safe to download.
+pub fn is_store_art_url(url: &str) -> bool {
+    store_art_app(url).is_some()
+}
+
+/// The store art in an `appdetails` answer for `app_id`, best first, keeping only pictures of
+/// that app on Steam's image hosts.
+fn parse_store_art(app_id: u32, body: &serde_json::Value) -> Vec<StoreArt> {
+    let data = &body[app_id.to_string()]["data"];
+    let art = |kind: &str, url: &str, thumb: &str| StoreArt { kind: kind.into(), url: url.into(), thumb: thumb.into() };
+    let hero = format!("{}/{app_id}/library_hero.jpg", STEAM_BANNER_HOSTS[0]);
+    let mut found = vec![art("hero", &hero, &hero)];
+    if let Some(background) = data["background_raw"].as_str() {
+        found.push(art("background", background, background));
+    }
+    if let Some(shots) = data["screenshots"].as_array() {
+        for shot in shots.iter().take(MAX_SCREENSHOTS) {
+            if let Some(full) = shot["path_full"].as_str() {
+                found.push(art("screenshot", full, shot["path_thumbnail"].as_str().unwrap_or(full)));
+            }
+        }
+    }
+    found.retain(|a| store_art_app(&a.url) == Some(app_id) && store_art_app(&a.thumb) == Some(app_id));
+    found
+}
+
+/// The pictures on the game's Steam store page, or none for a game that has no Steam copy.
+/// Looked up on the public store API (only the app id is sent) and kept for a week.
+pub async fn store_art(client: &reqwest::Client, cache_dir: &Path, source: Source, game_id: &str) -> Vec<StoreArt> {
+    let Some(app_id) = store_app_id(source, game_id) else { return Vec::new() };
+    let path = cache_dir.join("store-art").join(format!("{app_id}.json"));
+    let cached: CachedStoreArt = crate::store::load(&path);
+    let now = crate::rarity::now();
+    if !cached.art.is_empty() && now.saturating_sub(cached.fetched_at) < STORE_ART_TTL_SECS {
+        return cached.art;
+    }
+    let url = format!("https://store.steampowered.com/api/appdetails?appids={app_id}");
+    let body: Option<serde_json::Value> = async { client.get(url).send().await.ok()?.json().await.ok() }.await;
+    let Some(body) = body else {
+        eprintln!("achievement-shelf: store art for Steam app {app_id} not found");
+        return cached.art;
+    };
+    let art = parse_store_art(app_id, &body);
+    crate::store::save(&path, &CachedStoreArt { fetched_at: now, art: art.clone() });
+    art
+}
+
+/// A store art picture as a `data:` URL, downloaded once and then kept in the cache.
+pub async fn store_image(client: &reqwest::Client, cache_dir: &Path, url: &str) -> Option<String> {
+    if !is_store_art_url(url) {
+        return None;
+    }
+    let (path, urls) = hashed_image(&cache_dir.join("store-art"), "images", url);
+    if let Some(found) = remembered(&path) {
+        return found;
+    }
+    let found = cached_data_url(client, &path, &urls, None, &format!("store art {url}")).await;
+    remember(path, &found);
+    found
 }
 
 async fn download(client: &reqwest::Client, urls: &[String]) -> Option<Vec<u8>> {
@@ -467,6 +579,31 @@ mod tests {
     }
 
     #[test]
+    fn keeps_only_the_apps_own_store_art() {
+        let shot = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1174180/ss_66b5.1920x1080.jpg?t=1";
+        let thumb = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1174180/ss_66b5.600x338.jpg?t=1";
+        let body = serde_json::json!({ "1174180": { "data": {
+            "background_raw": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1174180/page_bg_raw.jpg?t=1",
+            "screenshots": [
+                { "path_full": shot, "path_thumbnail": thumb },
+                { "path_full": "https://evil.example/store_item_assets/steam/apps/1174180/a.jpg" },
+                { "path_full": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/570/a.jpg" },
+                { "path_full": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1174180/../x.jpg" },
+            ],
+        } } });
+        let art = parse_store_art(1174180, &body);
+        let kinds: Vec<&str> = art.iter().map(|a| a.kind.as_str()).collect();
+        assert_eq!(kinds, ["hero", "background", "screenshot"]);
+        assert_eq!(art[2], StoreArt { kind: "screenshot".into(), url: shot.into(), thumb: thumb.into() });
+        assert!(art[0].url.ends_with("/1174180/library_hero.jpg"));
+        assert!(is_store_art_url(shot));
+        assert!(!is_store_art_url("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/x/a.jpg"));
+        assert!(!is_store_art_url("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1174180/"));
+        assert_eq!(store_app_id(Source::Rockstar, "rdr2"), Some(1174180));
+        assert_eq!(store_app_id(Source::Gog, "1"), None);
+    }
+
+    #[test]
     fn refuses_unsafe_banner_locations() {
         let cache = Path::new("cache");
         let (path, urls) = locate_banner(cache, Source::Steam, "1061090", None).unwrap();
@@ -497,6 +634,10 @@ mod tests {
         assert!(locate_banner(cache, Source::Ubisoft, "635", Some("https://evil.example/ab.jpg")).is_none());
         assert!(locate_banner(cache, Source::Ubisoft, "635", None).is_none());
         assert!(locate_banner(cache, Source::Ea, "1", Some(ubi)).is_none());
+        let (path, urls) = locate_banner(cache, Source::Rockstar, "rdr2", None).unwrap();
+        assert_eq!(path, cache.join("banners").join("1174180.jpg"), "shared with the Steam copy");
+        assert!(urls[0].ends_with("/1174180/header.jpg"));
+        assert!(locate_banner(cache, Source::Rockstar, "unknown", None).is_none());
         let shot = "https://media.retroachievements.org/Images/085573.png";
         let (path, _) = locate_banner(cache, Source::Retro, "1", Some(shot)).unwrap();
         assert_eq!(path, cache.join("banners").join("retro").join("085573.png"));

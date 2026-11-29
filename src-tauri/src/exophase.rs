@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::achievement::Source;
+use crate::achievement::{normalize_name as normalize, Source};
 use crate::steam::rarity::Percents;
 
 const SEARCH_URL: &str = "https://api.exophase.com/public/archive/games";
@@ -46,11 +46,6 @@ fn platform(source: Source) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// Lower-case letters and digits only, so punctuation, ™ and ® don't stop a match.
-fn normalize(text: &str) -> String {
-    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
-}
-
 /// The name to search for: Exophase finds nothing when the name has a ™, ® or ©, which
 /// trophy files often add.
 fn search_name(name: &str) -> String {
@@ -61,7 +56,17 @@ fn search_name(name: &str) -> String {
 /// has, locked or not, as (id, title). `None` when the request failed, so the caller keeps its
 /// last good answer; empty when Exophase has no matching game.
 pub async fn fetch_percents(client: &reqwest::Client, source: Source, name: &str, trophies: &[(String, String)]) -> Option<Percents> {
-    let (search_platform, slug) = platform(source)?;
+    fetch_percents_on(client, platform(source)?, name, trophies).await
+}
+
+/// [`fetch_percents`] for a game on a platform given as Exophase's search platform and platform
+/// slug, such as `("psn", "ps4")` or `("xbox", "xbox-one")`.
+pub async fn fetch_percents_on(
+    client: &reqwest::Client,
+    (search_platform, slug): (&str, &str),
+    name: &str,
+    trophies: &[(String, String)],
+) -> Option<Percents> {
     let payload: Value = client
         .get(SEARCH_URL)
         .query(&[("q", search_name(name).as_str()), ("platform", search_platform)])
@@ -73,7 +78,7 @@ pub async fn fetch_percents(client: &reqwest::Client, source: Source, name: &str
         .json()
         .await
         .ok()?;
-    let playstation = matches!(source, Source::Rpcs3 | Source::Shadps4);
+    let playstation = search_platform == "psn";
     for candidate in pick(name, slug, trophies.len(), parse_search(&payload)) {
         let html = client.get(&candidate.awards_url).send().await.ok()?.error_for_status().ok()?.text().await.ok()?;
         if let Some(percents) = match_awards(trophies, &parse_awards(&html), playstation) {
@@ -143,7 +148,37 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     Some(&tag[start..end])
 }
 
-fn decode_entities(text: &str) -> String {
+/// Named entities beyond the basic five that achievement texts use: accented Latin letters, whose
+/// name is the letter and the accent (`eacute` is é), and some punctuation.
+const NAMED_ENTITIES: &[(&str, char)] = &[
+    ("nbsp", '\u{a0}'), ("copy", '©'), ("reg", '®'), ("trade", '™'), ("hellip", '…'),
+    ("lsquo", '‘'), ("rsquo", '’'), ("ldquo", '“'), ("rdquo", '”'), ("ndash", '–'), ("mdash", '—'),
+    ("szlig", 'ß'), ("aelig", 'æ'), ("AElig", 'Æ'), ("oslash", 'ø'), ("Oslash", 'Ø'),
+];
+const ACCENTS: &[(&str, &str, &str)] = &[
+    ("acute", "aeiouyAEIOUY", "áéíóúýÁÉÍÓÚÝ"),
+    ("grave", "aeiouAEIOU", "àèìòùÀÈÌÒÙ"),
+    ("circ", "aeiouAEIOU", "âêîôûÂÊÎÔÛ"),
+    ("uml", "aeiouyAEIOU", "äëïöüÿÄËÏÖÜ"),
+    ("tilde", "anoANO", "ãñõÃÑÕ"),
+    ("cedil", "cC", "çÇ"),
+    ("ring", "aA", "åÅ"),
+];
+
+fn named_entity(name: &str) -> Option<char> {
+    if let Some(&(_, c)) = NAMED_ENTITIES.iter().find(|(n, _)| *n == name) {
+        return Some(c);
+    }
+    let mut chars = name.chars();
+    let letter = chars.next()?;
+    let accent = chars.as_str();
+    let (_, letters, accented) = ACCENTS.iter().find(|(a, ..)| *a == accent)?;
+    accented.chars().nth(letters.chars().position(|l| l == letter)?)
+}
+
+/// Decodes the HTML entities in `text`: the basic five, numeric ones, and the common named ones
+/// in [`NAMED_ENTITIES`] and [`ACCENTS`], such as `&eacute;`.
+pub(crate) fn decode_entities(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('&') {
@@ -161,7 +196,8 @@ fn decode_entities(text: &str) -> String {
                     .strip_prefix("#x")
                     .and_then(|hex| u32::from_str_radix(hex, 16).ok())
                     .or_else(|| entity.strip_prefix('#').and_then(|dec| dec.parse().ok()))
-                    .and_then(char::from_u32),
+                    .and_then(char::from_u32)
+                    .or_else(|| named_entity(entity)),
             }?;
             Some((c, end + 1))
         });
@@ -280,6 +316,7 @@ mod tests {
     #[test]
     fn decodes_entities() {
         assert_eq!(decode_entities("A &amp; B &#039;c&#x27; &quot;d&quot; &bogus; & e"), "A & B 'c' \"d\" &bogus; & e");
+        assert_eq!(decode_entities("Femme Imb&eacute;cile &Uuml;ber &ccedil;a&rsquo;s &xacute;"), "Femme Imbécile Über ça’s &xacute;");
     }
 
     #[test]

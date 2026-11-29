@@ -31,6 +31,7 @@ It reads the user's local Steam, GOG Galaxy, Ubisoft Connect and EA app achievem
 - `backdrop-filter` can't blur the desktop through the transparent window.
 - New unlocks animate in while the shelf is running.
 - The widget is always on screen, so idle animation has to stay cheap.
+- Game shelves (one game's achievements, curated in the exporter and saved in `game-shelves.json`) are only drawn into exported pictures for now. Showing a game shelf on the desktop is planned, so they are saved as shelves (levels of achievements, rail length, backdrop) and not as pictures.
 
 ## Brand Commitments
 - It must still read as **shelves holding achievements**, not a list or a grid panel.

@@ -1,3 +1,4 @@
+pub mod community;
 pub mod kv;
 pub mod names;
 pub mod paths;

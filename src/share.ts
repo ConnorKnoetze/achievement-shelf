@@ -77,9 +77,17 @@ export async function renderCanvas(node: HTMLElement, scale: number): Promise<HT
   return canvas;
 }
 
-/** The canvas as a PNG, base64. */
-export const pngBase64 = (canvas: HTMLCanvasElement) =>
-  canvas.toDataURL("image/png").slice("data:image/png;base64,".length);
+/**
+ * The canvas as a PNG, base64. Encoded with `toBlob`, which the browser does off the page's
+ * thread, so a slab being carried keeps moving meanwhile; `toDataURL` would hold it up.
+ */
+export async function pngBase64(canvas: HTMLCanvasElement): Promise<string> {
+  const blob = await new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("cannot encode the image"))), "image/png"),
+  );
+  const url = await blobToDataUrl(blob);
+  return url.slice(url.indexOf(",") + 1);
+}
 
 /** The canvas's pixels as RGBA rows, top first, base64. */
 export function rgbaBase64(canvas: HTMLCanvasElement): string {

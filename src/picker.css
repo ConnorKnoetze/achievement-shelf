@@ -767,6 +767,23 @@ body {
   font-size: 11px;
 }
 
+/* Which launcher an achievement is from, in a game listed once for several launchers. */
+.tile-platform {
+  flex: none;
+  display: grid;
+  place-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  color: var(--muted);
+  font-family: "Barlow Condensed", "Segoe UI", system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
 .tile-grade .grade-tier,
 .tile-grade .grade-pct {
   display: grid;

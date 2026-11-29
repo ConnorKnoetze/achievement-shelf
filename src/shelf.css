@@ -737,6 +737,9 @@ body {
 .platform-xenia {
   --platform: #b5dc5a;
 }
+.platform-rockstar {
+  --platform: #f58fc8;
+}
 
 .cert-desc {
   margin: 9px 0 0;
@@ -879,6 +882,132 @@ body {
   position: relative;
   z-index: auto;
   transition: none;
+}
+
+/* An exported picture of the shelf (posted to Steam, saved or copied; see exportFrame in
+   slabs.ts, which sets its size and padding): the levels laid out afresh to fill it and centred,
+   by default on the setup windows' bench dark, as the share card is. Square corners, so it meets
+   the edges of a Steam showcase. Only ever drawn by src/share.ts and the exporter's preview. */
+.export-frame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  isolation: isolate;
+  background: radial-gradient(120% 100% at 15% 0%, #2a2e34, #131518 55%, #0c0e10);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  font-family: "Segoe UI", system-ui, sans-serif;
+  color: #eef0f2;
+}
+
+/* Cinematic: the game's art full-bleed behind the shelf, graded so the slabs stand out in front.
+   The art overhangs the frame so its blurred edges fall outside. */
+.export-frame.cinematic {
+  --backdrop-dim: 0.35;
+  --backdrop-blur: 0px;
+  background: #07080a;
+  box-shadow: none;
+}
+
+.export-backdrop {
+  position: absolute;
+  z-index: -2;
+  left: -24px;
+  top: -24px;
+  width: calc(100% + 48px);
+  height: calc(100% + 48px);
+  object-fit: cover;
+  filter: blur(var(--backdrop-blur)) saturate(1.08);
+}
+
+.export-shade {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background:
+    radial-gradient(130% 95% at 50% 38%, transparent 35%, rgba(4, 5, 7, 0.7) 100%),
+    linear-gradient(to top, rgba(4, 5, 7, 0.92) 0%, rgba(4, 5, 7, 0.5) 38%, transparent 70%),
+    linear-gradient(to bottom, rgba(4, 5, 7, 0.55) 0%, transparent 32%);
+  background-color: rgba(4, 5, 7, var(--backdrop-dim));
+}
+
+/* The slabs cast one soft shadow on the art behind them. */
+.export-frame.cinematic .export-levels {
+  filter: drop-shadow(0 14px 18px rgba(0, 0, 0, 0.55));
+}
+
+.export-frame.cinematic .export-frame-mark {
+  color: rgba(238, 240, 242, 0.62);
+}
+
+.export-heading {
+  position: absolute;
+  right: 24px;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
+}
+
+.export-title {
+  overflow: hidden;
+  font-family: var(--grade-face);
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #fff;
+}
+
+.export-subtitle {
+  margin-top: 3px;
+  font-family: var(--grade-face);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(238, 240, 242, 0.72);
+}
+
+/* The levels, filled down each column before the next; the row count is set in slabs.ts. */
+.export-levels {
+  display: grid;
+  grid-auto-flow: column;
+  align-content: center;
+}
+
+.export-levels .slab {
+  animation: none;
+  transition: none;
+}
+
+.export-frame-mark {
+  position: absolute;
+  right: 14px;
+  bottom: 8px;
+  margin: 0;
+}
+
+/* A short note above the shelf, as while posting it to Steam. */
+.shelf-notice {
+  position: absolute;
+  right: 10px;
+  max-width: var(--shelf-width);
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: linear-gradient(to bottom, var(--rail-top) 0 1px, #1d2024 1px, var(--rail-face));
+  color: #eef0f2;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 10px 24px -4px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.shelf-notice[hidden] {
+  display: none;
 }
 
 /* What follows the cursor while dragging out: the slab alone, with room for its shadow. */

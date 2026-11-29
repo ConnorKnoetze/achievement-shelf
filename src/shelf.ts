@@ -4,22 +4,19 @@ import { dropPlace, findPlace, moveTo, type LevelGeometry } from "./levels";
 import { formatDuration } from "./playtime";
 import { platinumLabel, rarityTier } from "./rarity";
 import { pngBase64, renderCanvas, rgbaBase64 } from "./share";
-
-interface ShelfItem {
-  source: "steam" | "gog" | "ubisoft" | "ea" | "retro" | "xbox" | "epic" | "psn" | "rpcs3" | "shadps4" | "xenia";
-  gameId: string;
-  apiName: string;
-  title: string;
-  description: string;
-  hidden: boolean;
-  icon: string;
-  unlockedAt: number;
-  rarity: number | null;
-  /** The achievement that completed its game. */
-  platinum: boolean;
-  gameName: string;
-  iconUrl: string | null;
-}
+import {
+  DEFAULT_FRAME,
+  el,
+  exportFrame,
+  FRAME_SCALE,
+  gameKeyOf,
+  gradeLabel,
+  iconInsert,
+  keyOf,
+  slotElement,
+  type FrameLevel,
+  type ShelfItem,
+} from "./slabs";
 
 interface Shelf {
   /** Rows of recent achievements; may be 0. */
@@ -58,43 +55,21 @@ const SOURCE_LABELS: Record<ShelfItem["source"], string> = {
   rpcs3: "RPCS3",
   shadps4: "shadPS4",
   xenia: "Xenia",
+  rockstar: "Rockstar",
 };
 
-/** Matches `game_key` in src-tauri/src/achievement.rs. */
-const gameKeyOf = (item: ShelfItem) => `${item.source}:${item.gameId}`;
-const keyOf = (item: ShelfItem) => `${gameKeyOf(item)}:${item.apiName}`;
+/** Consoles Social Club tracks Rockstar games on, by their game id's suffix (`game_id` in rockstar.rs). */
+const ROCKSTAR_CONSOLES: Record<string, string> = { ps4: "PS4", ps5: "PS5", xboxone: "Xbox One", xboxsx: "Xbox Series" };
+
+/** The platform tag, naming the console for Rockstar's console copies; matches the picker's `copyLabel`. */
+function platformLabel(item: ShelfItem): string {
+  const platform = item.source === "rockstar" ? ROCKSTAR_CONSOLES[item.gameId.split("-")[1] ?? ""] : undefined;
+  return platform ? `${SOURCE_LABELS[item.source]} ${platform}` : SOURCE_LABELS[item.source];
+}
 
 function formatDate(unix: number): string {
   if (!unix) return "Unlocked";
   return new Date(unix * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string) {
-  const node = document.createElement(tag);
-  node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-/** Drawn cup for achievements without an icon. */
-const FALLBACK_ICON =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<path d="M7 4h10v5a5 5 0 0 1-10 0V4z"/><path d="M7 6H4.5a2.5 2.5 0 0 0 2.9 3.9M17 6h2.5a2.5 2.5 0 0 1-2.9 3.9"/>' +
-  '<path d="M12 14v4M8.5 20h7"/></svg>';
-
-/**
- * The printed grade: a tier block in the tier colour over the unlock percentage.
- * Achievements without a known rarity are "Ungraded".
- */
-function gradeLabel(item: ShelfItem, className: string): HTMLElement {
-  const tier = rarityTier(item.rarity);
-  const label = el("div", className);
-  if (tier) label.classList.add(`tier-${tier}`);
-  label.append(
-    el("span", "grade-tier", tier ?? "Ungraded"),
-    el("span", "grade-pct", item.rarity !== null && tier ? `${item.rarity.toFixed(1)}%` : "—"),
-  );
-  return label;
 }
 
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -104,23 +79,6 @@ const LIFT_EASING = "cubic-bezier(0.16, 1, 0.3, 1)";
 const itemOf = new WeakMap<HTMLElement, ShelfItem>();
 /** The slot the tooltip is showing, kept across refreshes while the slot survives. */
 let tooltipAnchor: HTMLElement | null = null;
-
-/** The achievement icon in a dark insert, or the drawn cup when it has none. */
-function iconInsert(item: ShelfItem, className: string, alt: string): HTMLElement {
-  const insert = el("div", className);
-  if (item.iconUrl) {
-    const img = document.createElement("img");
-    img.src = item.iconUrl;
-    img.alt = alt;
-    img.draggable = false;
-    insert.append(img);
-  } else {
-    const fallback = el("div", "slab-fallback");
-    fallback.innerHTML = FALLBACK_ICON;
-    insert.append(fallback);
-  }
-  return insert;
-}
 
 /** The certificate's grade band: the printed tier block beside the share of players. */
 function certificateGrade(item: ShelfItem): HTMLElement {
@@ -152,7 +110,7 @@ function certificate(item: ShelfItem): { children: HTMLElement[]; hasBanner: boo
   }
   const unlocked = el("div", "cert-unlocked");
   unlocked.append(
-    el("span", `cert-platform platform-${item.source}`, SOURCE_LABELS[item.source]),
+    el("span", `cert-platform platform-${item.source}`, platformLabel(item)),
     el("span", "cert-date", formatDate(item.unlockedAt)),
   );
   const heading = el("div", "cert-heading");
@@ -248,21 +206,25 @@ window.addEventListener("blur", () => {
   if (pinned) hideTooltip();
 });
 
+// Right-clicking the shelf shows the tray menu instead of the webview's own menu; over a
+// trophy, the menu can also remove it.
+document.addEventListener("contextmenu", (event) => {
+  event.preventDefault();
+  if (pinned) hideTooltip();
+  const slot = (event.target as Element).closest<HTMLElement>(".slot");
+  const item = slot && trophyOf.get(slot);
+  const trophy = item ? { source: item.source, gameId: item.gameId, apiName: item.apiName } : null;
+  invoke("show_shelf_menu", { trophy }).catch(console.error);
+});
+
 /*
  * Each achievement is a `.slot` holding a `.slab`. The slot is the hit box and never moves;
  * hovering it lifts the slab inside. Lifting the hovered element itself would move it out from
  * under a cursor near its lower edge, which drops it back under the cursor, and so on.
  */
 function renderItem(item: ShelfItem, isNew: boolean): HTMLElement {
-  const slot = el("div", "slot");
-  const slab = el("div", isNew ? "slab new" : "slab");
-  const tier = rarityTier(item.rarity);
-  if (tier) slab.classList.add(`tier-${tier}`);
-  if (item.platinum) slab.classList.add("platinum");
-  const insert = iconInsert(item, "slab-insert", item.title);
-  if (item.platinum) insert.append(platinumLabel("platinum-band"));
-  slab.append(gradeLabel(item, "grade slab-grade"), insert);
-  slot.append(slab);
+  const slot = slotElement(item, isNew);
+  const slab = slot.firstElementChild as HTMLElement;
   itemOf.set(slot, item);
   slot.addEventListener("mouseenter", () => {
     if (drag?.ghost) return;
@@ -721,7 +683,7 @@ async function renderShare(slot: HTMLElement, item: ShelfItem): Promise<ShareIma
     renderCanvas(preview, previewScale),
   ]);
   return {
-    image: pngBase64(card),
+    image: await pngBase64(card),
     preview: rgbaBase64(previewCanvas),
     previewWidth: previewCanvas.width,
     previewScale,
@@ -766,8 +728,21 @@ async function dragOut(d: Drag) {
   }
 }
 
+/**
+ * The carried slab's copy here, left up as the drag out starts until the backend carries the
+ * slab (`share-drag-started`), so it never vanishes in between.
+ */
+let outGhost: HTMLElement | null = null;
+
+function removeOutGhost() {
+  outGhost?.remove();
+  outGhost = null;
+}
+listen("share-drag-started", removeOutGhost);
+
 /** The drag out ended away from the shelf: dropped, cancelled or failed. Its slot shows again. */
 function endDragOut() {
+  removeOutGhost();
   draggedOut = null;
   for (const slot of shelvesEl.querySelectorAll<HTMLElement>(".slot.drag-source")) {
     if (slot !== drag?.slot) slot.classList.remove("drag-source");
@@ -783,8 +758,8 @@ function outsideShelf(x: number, y: number) {
 
 /**
  * Ends the drag; saves the new order when `save` and it changed, otherwise puts it back. When
- * the trophy is dragged `out`, the OS carries the slab on, so its copy here goes and its slot
- * stays faded until that drag ends (`share-drag-ended`).
+ * the trophy is dragged `out`, the OS carries the slab on, so its copy here goes once that has
+ * started (`outGhost`) and its slot stays faded until that drag ends (`share-drag-ended`).
  */
 function endDrag(save: boolean, out = false) {
   const d = drag;
@@ -802,8 +777,10 @@ function endDrag(save: boolean, out = false) {
       (level, l) => level.length !== d.initial[l].length || level.some((slot, i) => slot !== d.initial[l][i]),
     );
     if (changed && !save) layoutTrophies(d.initial);
-    if (out) d.ghost.remove();
-    else settleGhost(d);
+    if (out) {
+      removeOutGhost();
+      outGhost = d.ghost;
+    } else settleGhost(d);
     if (changed && save) {
       saving = true;
       const levels = d.levels.map((level) =>
@@ -844,18 +821,22 @@ function drawDrag(now: number) {
 /*
  * An achievement dragged out and brought back over the shelf with the button still down is
  * carried here again, from where it was and swinging as it was; a trophy can then be placed. The OS drag
- * gave no pointer events, so the drag takes on the mouse's pointer at its first event.
+ * gave no pointer events, so the drag takes on the mouse's pointer at its first event. The
+ * backend keeps carrying the slab until it is drawn here (`share_drag_shown`).
  */
 const MOUSE_UNKNOWN = -1;
+
+const releaseCarrier = () => void invoke("share_drag_shown").catch(console.error);
 
 listen<{ x: number; y: number; swing: { angle: number; rate: number; speed: number } }>(
   "share-drag-returned",
   ({ payload: { x, y, swing } }) => {
+    removeOutGhost();
     const out = draggedOut;
     draggedOut = null;
-    if (!out || drag) return;
+    if (!out || drag) return releaseCarrier();
     const slot = rendered.get(out.key)?.slot;
-    if (!slot?.isConnected) return;
+    if (!slot?.isConnected) return releaseCarrier();
     const levels = trophyLevels();
     const d: Drag = {
       slot,
@@ -879,6 +860,8 @@ listen<{ x: number; y: number; swing: { angle: number; rate: number; speed: numb
     drag = d;
     liftSlab(d, x, y);
     d.frame = requestAnimationFrame(drawDrag);
+    // The second frame's callback runs once the first, with the slab, has been drawn.
+    requestAnimationFrame(() => requestAnimationFrame(releaseCarrier));
   },
 );
 
@@ -1168,6 +1151,123 @@ listen<{ rows: number; trophyRows: number; perRow: number }>("shelf-layout", ({ 
   // The new counts outdate any refresh still on its way.
   refreshSeq++;
   renderShelf({ ...lastShelf, rows: payload.rows, trophyRows: payload.trophyRows, perRow: payload.perRow });
+});
+
+/*
+ * Posting the shelf to the Steam profile (the menu's "Post shelf to Steam profile..."): the shelf
+ * is drawn as it stands, at rest, on an opaque background (Steam shows artwork on its own dark
+ * page, and the shelf window is see-through), and the backend uploads it as artwork. The
+ * picture is framed for a Featured Artwork Showcase (`DEFAULT_FRAME` in slabs.ts), the shelf
+ * laid out afresh to fill it. The exporter window makes other pictures from the same parts.
+ */
+
+/** The shelf's levels as they stand, at rest: nothing lifted, carried or tilted. */
+function levelsAtRest(): FrameLevel[] {
+  return [...shelvesEl.querySelectorAll<HTMLElement>(".row")].map((row) => ({
+    trophy: row.classList.contains("trophy"),
+    slots: [...row.querySelectorAll<HTMLElement>(".slot")].map((slot) => {
+      const copy = slot.cloneNode(true) as HTMLElement;
+      copy.classList.remove("pinned", "drag-source");
+      copy.querySelectorAll<HTMLElement>(".slab").forEach((slab) => slab.removeAttribute("style"));
+      return copy;
+    }),
+  }));
+}
+
+/** The posted picture of the shelf as it stands. */
+const steamShot = () => exportFrame(levelsAtRest(), perRow, DEFAULT_FRAME);
+
+const noticeEl = el("div", "shelf-notice");
+noticeEl.hidden = true;
+document.body.append(noticeEl);
+let noticeTimer: number | undefined;
+
+/** Shows `text` just above the shelf; for `ms` milliseconds, or until the next notice if none. */
+function showNotice(text: string, ms?: number) {
+  window.clearTimeout(noticeTimer);
+  noticeEl.textContent = text;
+  noticeEl.style.bottom = `${shelvesEl.offsetHeight + 8}px`;
+  noticeEl.hidden = false;
+  if (ms !== undefined) noticeTimer = window.setTimeout(() => (noticeEl.hidden = true), ms);
+}
+
+let posting = false;
+
+async function postShelfToSteam() {
+  if (posting || !lastShelf) return;
+  posting = true;
+  showNotice("Posting your shelf to Steam…");
+  try {
+    const shot = steamShot();
+    const png = await pngBase64(await renderCanvas(shot, FRAME_SCALE));
+    await invoke<string>("post_shelf_to_steam", { png });
+    showNotice("Posted, replacing your last shelf picture. Pick it in a Featured Artwork Showcase to show it on your profile.", 8000);
+  } catch (err) {
+    console.error("cannot post the shelf to Steam:", err);
+    showNotice(String(err), 8000);
+  } finally {
+    posting = false;
+  }
+}
+
+listen("steam-post-requested", () => void postShelfToSteam());
+
+/*
+ * Dev builds' "Preview Steam pictures": the posted picture drawn for shelves of many sizes, so
+ * its framing can be judged across them without posting anything. Each size is made from a copy
+ * of the shelf, its levels filled by repeating the achievements on it, so the shelf itself is
+ * left alone.
+ */
+
+/** The sizes previewed: achievements a level, trophy levels, recent levels. */
+const STEAM_PREVIEW_SIZES: [number, number, number][] = [3, 6, 10].flatMap((perRow) =>
+  (
+    [
+      [1, 0],
+      [1, 1],
+      [1, 3],
+      [2, 4],
+      [3, 7],
+    ] as const
+  ).map(([trophyRows, rows]): [number, number, number] => [perRow, trophyRows, rows]),
+);
+
+/** The shelf's levels as they would be with these many levels and achievements a level. */
+function levelsSized(perRow: number, trophyRows: number, rows: number): FrameLevel[] {
+  const current = levelsAtRest();
+  const slotsOf = (trophy: boolean) => current.filter((level) => level.trophy === trophy).flatMap((level) => level.slots);
+  const trophySlots = slotsOf(true);
+  const recentSlots = slotsOf(false);
+  const levels: FrameLevel[] = [];
+  for (const [trophy, count] of [[true, trophyRows], [false, rows]] as const) {
+    const own = trophy ? trophySlots : recentSlots;
+    const pool = own.length ? own : [...trophySlots, ...recentSlots];
+    let next = 0;
+    for (let r = 0; r < count; r++) {
+      const slots = pool.length
+        ? Array.from({ length: perRow }, () => pool[next++ % pool.length].cloneNode(true) as HTMLElement)
+        : [];
+      levels.push({ trophy, slots });
+    }
+  }
+  return levels;
+}
+
+listen("steam-preview-requested", async () => {
+  if (!lastShelf) return;
+  showNotice("Drawing Steam pictures…");
+  try {
+    const images = [];
+    for (const [perRow, trophyRows, rows] of STEAM_PREVIEW_SIZES) {
+      const canvas = await renderCanvas(exportFrame(levelsSized(perRow, trophyRows, rows), perRow, DEFAULT_FRAME), FRAME_SCALE);
+      images.push({ perRow, trophyRows, rows, width: canvas.width, height: canvas.height, png: await pngBase64(canvas) });
+    }
+    const folder = await invoke<string>("save_steam_previews", { images });
+    showNotice(`Saved ${images.length} pictures to ${folder}`, 8000);
+  } catch (err) {
+    console.error("cannot preview the Steam pictures:", err);
+    showNotice(String(err), 8000);
+  }
 });
 
 window.addEventListener("resize", () => requestAnimationFrame(reportHitRect));
