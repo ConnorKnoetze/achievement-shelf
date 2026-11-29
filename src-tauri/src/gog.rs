@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-use crate::achievement::{crown_platinum, game_key, Achievement, Source};
+use crate::achievement::{crown_platinum, game_key, parse_utc_time, Achievement, Source};
 
 pub const DB_FILE_NAME: &str = "galaxy-2.0.db";
 
@@ -62,6 +62,12 @@ impl GogPaths {
     /// keyed by [`game_key`]. See `icons::banner_data_url` for how they are filled in.
     pub fn banners(&self) -> Result<HashMap<String, String>, String> {
         banners(&self.open()?).map_err(|e| e.to_string())
+    }
+
+    /// Minutes the active user has played each game with unlocked achievements, keyed by
+    /// [`game_key`]. Games never played are left out.
+    pub fn playtimes(&self) -> Result<HashMap<String, u32>, String> {
+        playtimes(&self.open()?).map_err(|e| e.to_string())
     }
 
     /// Changes whenever an achievement is unlocked. Galaxy writes to the database for many
@@ -123,7 +129,7 @@ fn unlocked(conn: &Connection) -> rusqlite::Result<Vec<Achievement>> {
             description: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
             hidden: !row.get::<_, bool>(3)?,
             icon: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-            unlocked_at: unlock_time.as_deref().and_then(parse_unlock_time).unwrap_or(0),
+            unlocked_at: unlock_time.as_deref().and_then(parse_utc_time).unwrap_or(0),
             rarity: row.get::<_, Option<f64>>(7)?.map(|r| r as f32),
             platinum: false,
         })
@@ -199,29 +205,17 @@ fn banners(conn: &Connection) -> rusqlite::Result<HashMap<String, String>> {
     Ok(banners)
 }
 
-/// Parses Galaxy's `YYYY-MM-DD HH:MM:SS` (UTC) into unix seconds.
-fn parse_unlock_time(text: &str) -> Option<u32> {
-    let (date, time) = text.trim().split_once([' ', 'T'])?;
-    let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
-    let (year, month, day) = (d.next()??, d.next()??, d.next()??);
-    let mut t = time.splitn(3, ':').map(|p| p.get(..2).unwrap_or(p).parse::<i64>().ok());
-    let (hour, minute, second) = (t.next()??, t.next()??, t.next()??);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
-        return None;
-    }
-    let secs = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second;
-    u32::try_from(secs).ok()
-}
-
-/// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's algorithm).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+fn playtimes(conn: &Connection) -> rusqlite::Result<HashMap<String, u32>> {
+    let Some(user) = active_user(conn)? else {
+        return Ok(HashMap::new());
+    };
+    let mut stmt = conn.prepare(
+        "SELECT releaseKey, minutesInGame FROM GameTimes
+         WHERE userId = ?1 AND minutesInGame > 0
+           AND releaseKey IN (SELECT gameReleaseKey FROM UserAchievements WHERE isUnlocked = 1 AND userId = ?1)",
+    )?;
+    let rows = stmt.query_map([user], |row| Ok((game_key(Source::Gog, &row.get::<_, String>(0)?), row.get::<_, u32>(1)?)))?;
+    rows.collect()
 }
 
 #[cfg(test)]
@@ -244,6 +238,7 @@ mod tests {
              CREATE TABLE GamePieceTypes(id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL);
              CREATE TABLE GamePieces(releaseKey TEXT NOT NULL, gamePieceTypeId INTEGER NOT NULL, userId INT64,
                  value TEXT NOT NULL, languageId INTEGER);
+             CREATE TABLE GameTimes(userId INT64 NOT NULL, releaseKey TEXT NOT NULL, minutesInGame INTEGER NOT NULL);
 
              INSERT INTO Users VALUES (55);
              INSERT INTO Languages(id, name, code) VALUES (12, 'German', 'de-DE'), (16, 'English', 'en-US');
@@ -268,7 +263,8 @@ mod tests {
                  ('gog_1', 2, NULL, '{\"title\":\"Cyberpunk 2077\"}', NULL),
                  ('gog_2', 2, NULL, '{\"title\":\"No unlocks\"}', NULL),
                  ('gog_1', 3, NULL, '{\"horizontalCover\":\"https://images.gog-statics.com/5a51d9_{formatter}.png\",\"logo\":\"x.png\"}', NULL),
-                 ('gog_2', 3, NULL, '{\"horizontalCover\":\"https://images.gog-statics.com/ffffff_{formatter}.png\"}', NULL);",
+                 ('gog_2', 3, NULL, '{\"horizontalCover\":\"https://images.gog-statics.com/ffffff_{formatter}.png\"}', NULL);
+             INSERT INTO GameTimes VALUES (55, 'gog_1', 3227), (55, 'gog_2', 90), (55, 'gog_3', 0), (77, 'gog_1', 5);",
         )
         .unwrap();
         conn
@@ -331,12 +327,8 @@ mod tests {
     }
 
     #[test]
-    fn parses_unlock_times() {
-        assert_eq!(parse_unlock_time("1970-01-01 00:00:00"), Some(0));
-        assert_eq!(parse_unlock_time("2000-03-01 12:30:15"), Some(951_913_815));
-        assert_eq!(parse_unlock_time("2024-02-29 23:59:59"), Some(1_709_251_199));
-        assert_eq!(parse_unlock_time("2022-08-07T00:27:27.000"), Some(1_659_832_047));
-        assert_eq!(parse_unlock_time("not a date"), None);
-        assert_eq!(parse_unlock_time("2022-13-01 00:00:00"), None);
+    fn playtimes_are_the_active_users_for_games_with_unlocks() {
+        let playtimes = playtimes(&galaxy_db()).unwrap();
+        assert_eq!(playtimes, HashMap::from([("gog:gog_1".to_string(), 3227)]));
     }
 }

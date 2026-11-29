@@ -129,12 +129,110 @@
       </div>
     </section>
 
+    <section class="group" aria-labelledby="accounts-heading">
+      <div class="group-head">
+        <h2 id="accounts-heading" class="divider-card">Accounts</h2>
+      </div>
+      <div class="group-body divider-rule">
+        <div id="retro-signed-in" class="setting" hidden>
+          <div class="setting-text">
+            <span class="setting-label">RetroAchievements</span>
+            <span class="setting-hint">Signed in as <span id="retro-user"></span>. New unlocks show up within seconds while an emulator runs.</span>
+          </div>
+          <button id="retro-disconnect" class="btn" type="button">Sign out</button>
+        </div>
+        <form id="retro-form" class="setting account-form" hidden>
+          <div class="setting-text">
+            <span class="setting-label">RetroAchievements</span>
+            <span class="setting-hint">Optional. Your Web API key is in your RetroAchievements settings. It's kept in Windows Credential Manager.</span>
+          </div>
+          <div class="account-fields">
+            <input id="retro-username" class="input" placeholder="Username" aria-label="RetroAchievements username" autocomplete="username" spellcheck="false" required />
+            <input id="retro-key" class="input" type="password" placeholder="Web API key" aria-label="RetroAchievements Web API key" autocomplete="off" spellcheck="false" required />
+            <button id="retro-key-page" class="link" type="button">Get your API key</button>
+            <button id="retro-connect" class="btn" type="submit">Sign in</button>
+          </div>
+        </form>
+        <div id="xbox-signed-in" class="setting" hidden>
+          <div class="setting-text">
+            <span class="setting-label">Xbox</span>
+            <span class="setting-hint">Signed in as <span id="xbox-user"></span>. New unlocks show up within a minute or two.</span>
+          </div>
+          <button id="xbox-disconnect" class="btn" type="button">Sign out</button>
+        </div>
+        <div id="xbox-signed-out" class="setting" hidden>
+          <div class="setting-text">
+            <span class="setting-label">Xbox</span>
+            <span id="xbox-hint" class="setting-hint">Optional. You sign in with your Microsoft account in your browser. Achievement Shelf never sees your password.</span>
+          </div>
+          <button id="xbox-connect" class="btn" type="button">Sign in</button>
+        </div>
+        <div id="epic-signed-in" class="setting" hidden>
+          <div class="setting-text">
+            <span class="setting-label">Epic Games</span>
+            <span class="setting-hint">Signed in as <span id="epic-user"></span>. Checks for new unlocks every half hour, or when you choose Refresh.</span>
+          </div>
+          <button id="epic-disconnect" class="btn" type="button">Sign out</button>
+        </div>
+        <div id="epic-signed-out" class="setting" hidden>
+          <div class="setting-text">
+            <span class="setting-label">Epic Games <span class="setting-tag">Experimental</span></span>
+            <span id="epic-hint" class="setting-hint">Signs in the way the Epic Games Launcher does. Epic doesn't support this for other apps and could stop it working at any time.</span>
+          </div>
+          <button id="epic-connect" class="btn" type="button">Sign in</button>
+        </div>
+        <div id="psn-signed-in" class="setting" hidden>
+          <div class="setting-text">
+            <span class="setting-label">PlayStation</span>
+            <span class="setting-hint">Signed in as <span id="psn-user"></span>. Checks for new trophies every few minutes, or when you choose Refresh.</span>
+          </div>
+          <button id="psn-disconnect" class="btn" type="button">Sign out</button>
+        </div>
+        <div id="psn-signed-out" class="setting" hidden>
+          <div class="setting-text">
+            <span class="setting-label">PlayStation <span class="setting-tag">Experimental</span></span>
+            <span id="psn-hint" class="setting-hint">Signs in the way the PlayStation App does. Sony doesn't support this for other apps and could stop it working at any time.</span>
+          </div>
+          <button id="psn-connect" class="btn" type="button">Sign in</button>
+        </div>
+        <div id="rockstar-signed-in" class="setting" hidden>
+          <div class="setting-text">
+            <span class="setting-label">Rockstar Games</span>
+            <span class="setting-hint">Signed in as <span id="rockstar-user"></span>. Checks for new unlocks every half hour, or when you choose Refresh.<span id="rockstar-not-kept" hidden> You didn't choose "Keep me signed in", so you'll need to sign in again after Achievement Shelf or your PC restarts. To stay signed in, sign out and sign in again with it chosen.</span></span>
+          </div>
+          <button id="rockstar-disconnect" class="btn" type="button">Sign out</button>
+        </div>
+        <div id="rockstar-signed-out" class="setting" hidden>
+          <div class="setting-text">
+            <span class="setting-label">Rockstar Games <span class="setting-tag">Experimental</span></span>
+            <span id="rockstar-hint" class="setting-hint">Reads your achievements from Social Club the way its website does. Choose "Keep me signed in" when you sign in, or you'll need to sign in again each time Achievement Shelf starts. Rockstar doesn't support this for other apps and could stop it working at any time.</span>
+          </div>
+          <button id="rockstar-connect" class="btn" type="button">Sign in</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="group" aria-labelledby="hidden-heading">
+      <div class="group-head">
+        <h2 id="hidden-heading" class="divider-card">Hidden games</h2>
+      </div>
+      <div id="hidden-body" class="group-body divider-rule">
+        <div class="setting">
+          <div class="setting-text">
+            <span class="setting-label">Games hidden from the trophy picker</span>
+            <span id="hidden-hint" class="setting-hint"></span>
+          </div>
+          <button id="hidden-reveal" class="btn" type="button">Show hidden games</button>
+        </div>
+      </div>
+    </section>
+
     <section class="group group-plain">
       <div class="group-body">
         <div class="setting">
           <div class="setting-text">
             <span class="setting-label" id="reset-label">Reset settings</span>
-            <span class="setting-hint">Every setting back to how it started. Your trophies stay.</span>
+            <span class="setting-hint">Every setting back to how it started. Your trophies and hidden games stay.</span>
           </div>
           <button id="reset" class="btn" type="button" aria-describedby="reset-label">Reset</button>
         </div>
