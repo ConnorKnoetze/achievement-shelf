@@ -1,12 +1,14 @@
 {
   "name": "achievement-shelf",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test-build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-build.ps1",
+    "clear-cache": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/clear-cache.ps1"
   },
   "dependencies": {
     "@tauri-apps/api": "^2"

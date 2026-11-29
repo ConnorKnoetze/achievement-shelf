@@ -106,6 +106,72 @@ body {
   box-shadow: 0 5px 9px -3px rgba(0, 0, 0, 0.5);
 }
 
+/* An empty trophy shelf holds the outline of a slab still to come: the slab's shape and seat,
+   a dashed edge and a faint wash of the picker's plum (--panel, --divider in window.css), so it
+   reads as an empty place on the rail that opens the picker. */
+.add-trophy {
+  position: relative;
+  width: var(--slab-width);
+  height: var(--slab-height);
+  margin-bottom: -4px;
+  padding: 0;
+  border: 1.5px dashed rgba(214, 200, 222, 0.75);
+  border-radius: 5px;
+  background: rgba(33, 24, 41, 0.4);
+  color: rgba(239, 232, 242, 0.8);
+  box-shadow: 0 6px 10px -3px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+}
+/* The plus, drawn as two bars so it stays centred at any zoom. */
+.add-trophy::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 20px;
+  height: 20px;
+  border-radius: 1px;
+  background:
+    linear-gradient(currentColor, currentColor) center / 100% 2px no-repeat,
+    linear-gradient(currentColor, currentColor) center / 2px 100% no-repeat;
+}
+/* The label is printed on the same matte black stock as the achievements' certificate (.tooltip). */
+.add-trophy::after {
+  content: attr(data-label);
+  position: absolute;
+  z-index: 10;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  translate: -50% 4px;
+  padding: 7px 12px;
+  border-radius: 6px;
+  background: linear-gradient(to bottom, var(--rail-top) 0 1px, #1d2024 1px, var(--rail-face));
+  color: #eef0f2;
+  font: 600 12px/1.4 "Segoe UI", system-ui, sans-serif;
+  white-space: nowrap;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 10px 24px -4px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.18s var(--lift),
+    translate 0.22s var(--lift);
+}
+.add-trophy:hover,
+.add-trophy:focus-visible {
+  border-color: #efe8f2;
+  background: rgba(33, 24, 41, 0.6);
+  color: #fff;
+  outline: none;
+}
+.add-trophy:hover::after,
+.add-trophy:focus-visible::after {
+  opacity: 1;
+  translate: -50% 0;
+}
+
 /* The rail: a matte black anodised bar with a slot groove the slabs stand in. */
 .rail {
   position: relative;
@@ -490,7 +556,8 @@ body {
     animation-duration: 0.01s;
   }
 
-  .tooltip {
+  .tooltip,
+  .add-trophy::after {
     transition: none;
   }
 }
@@ -579,6 +646,14 @@ body {
   height: 28px;
 }
 
+/* The slab's platinum strip, printed across the foot of the certificate's icon. */
+.cert-icon .platinum-band {
+  right: 2px;
+  bottom: 2px;
+  left: 2px;
+  border-radius: 0 0 2px 2px;
+}
+
 .cert-heading {
   min-width: 0;
   padding-bottom: 1px;
@@ -597,6 +672,75 @@ body {
   color: #9aa1a9;
 }
 
+/* Where and when it was unlocked: the platform as a small outlined chip, like the ungraded
+   chip, beside the unlock date. Kept on one line of its own so neither wraps around the other. */
+.cert-unlocked {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 11px;
+  color: #9aa1a9;
+  white-space: nowrap;
+}
+
+.cert-platform {
+  flex: none;
+  padding: 1px 5px 0;
+  border-radius: 3px;
+  font-family: var(--grade-face);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 1.4;
+  text-transform: uppercase;
+  color: var(--platform);
+  background: color-mix(in srgb, var(--platform) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--platform) 50%, transparent);
+}
+
+/* Each platform's chip is tinted in a hue of its own, light enough to read on the black stock.
+   Emulators take a hue near their console's, but distinct from it. */
+.cert-platform {
+  --platform: #c4c9cf;
+}
+.platform-steam {
+  --platform: #6cc4ec;
+}
+.platform-gog {
+  --platform: #c19af5;
+}
+.platform-ubisoft {
+  --platform: #8f9bff;
+}
+.platform-ea {
+  --platform: #ff7a7a;
+}
+.platform-retro {
+  --platform: #f4cf5e;
+}
+.platform-xbox {
+  --platform: #6fd36f;
+}
+.platform-epic {
+  --platform: #e4e7ea;
+}
+.platform-psn {
+  --platform: #5f97ff;
+}
+.platform-rpcs3 {
+  --platform: #f2a35e;
+}
+.platform-shadps4 {
+  --platform: #5fd6c6;
+}
+.platform-xenia {
+  --platform: #b5dc5a;
+}
+.platform-rockstar {
+  --platform: #f58fc8;
+}
+
 .cert-desc {
   margin: 9px 0 0;
   color: #c4c9cf;
@@ -604,8 +748,8 @@ body {
 }
 
 /* The foot of the certificate, below a hairline: the grade on the left, printed as a small foil
-   chip beside the share of players, and the platinum chip on the right. Only the chips are foil;
-   the figures are printed straight onto the black stock. */
+   chip beside the share of players, and the game's play time on the right, when its launcher
+   records it. Only the chip is foil; the figures are printed straight onto the black stock. */
 .cert-foot {
   display: flex;
   align-items: center;
@@ -616,6 +760,7 @@ body {
 }
 
 .cert-grade {
+  flex: none;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -661,8 +806,24 @@ body {
   color: #6c737b;
 }
 
-.cert-platinum {
+/* Printed like the share of players: the figure in light text, then a muted "played" note, which
+   drops under the figure when a long grade leaves no room beside it. */
+.cert-playtime {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: 2px 4px;
+  min-width: 0;
   margin-left: auto;
+  text-align: right;
+  font-family: var(--grade-face);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1;
+  text-transform: uppercase;
+  color: #eef0f2;
+  font-variant-numeric: tabular-nums;
 }
 
 /* The image made when an achievement is dragged off the shelf to share it: the slab standing on
@@ -721,6 +882,132 @@ body {
   position: relative;
   z-index: auto;
   transition: none;
+}
+
+/* An exported picture of the shelf (posted to Steam, saved or copied; see exportFrame in
+   slabs.ts, which sets its size and padding): the levels laid out afresh to fill it and centred,
+   by default on the setup windows' bench dark, as the share card is. Square corners, so it meets
+   the edges of a Steam showcase. Only ever drawn by src/share.ts and the exporter's preview. */
+.export-frame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  isolation: isolate;
+  background: radial-gradient(120% 100% at 15% 0%, #2a2e34, #131518 55%, #0c0e10);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  font-family: "Segoe UI", system-ui, sans-serif;
+  color: #eef0f2;
+}
+
+/* Cinematic: the game's art full-bleed behind the shelf, graded so the slabs stand out in front.
+   The art overhangs the frame so its blurred edges fall outside. */
+.export-frame.cinematic {
+  --backdrop-dim: 0.35;
+  --backdrop-blur: 0px;
+  background: #07080a;
+  box-shadow: none;
+}
+
+.export-backdrop {
+  position: absolute;
+  z-index: -2;
+  left: -24px;
+  top: -24px;
+  width: calc(100% + 48px);
+  height: calc(100% + 48px);
+  object-fit: cover;
+  filter: blur(var(--backdrop-blur)) saturate(1.08);
+}
+
+.export-shade {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background:
+    radial-gradient(130% 95% at 50% 38%, transparent 35%, rgba(4, 5, 7, 0.7) 100%),
+    linear-gradient(to top, rgba(4, 5, 7, 0.92) 0%, rgba(4, 5, 7, 0.5) 38%, transparent 70%),
+    linear-gradient(to bottom, rgba(4, 5, 7, 0.55) 0%, transparent 32%);
+  background-color: rgba(4, 5, 7, var(--backdrop-dim));
+}
+
+/* The slabs cast one soft shadow on the art behind them. */
+.export-frame.cinematic .export-levels {
+  filter: drop-shadow(0 14px 18px rgba(0, 0, 0, 0.55));
+}
+
+.export-frame.cinematic .export-frame-mark {
+  color: rgba(238, 240, 242, 0.62);
+}
+
+.export-heading {
+  position: absolute;
+  right: 24px;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
+}
+
+.export-title {
+  overflow: hidden;
+  font-family: var(--grade-face);
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #fff;
+}
+
+.export-subtitle {
+  margin-top: 3px;
+  font-family: var(--grade-face);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(238, 240, 242, 0.72);
+}
+
+/* The levels, filled down each column before the next; the row count is set in slabs.ts. */
+.export-levels {
+  display: grid;
+  grid-auto-flow: column;
+  align-content: center;
+}
+
+.export-levels .slab {
+  animation: none;
+  transition: none;
+}
+
+.export-frame-mark {
+  position: absolute;
+  right: 14px;
+  bottom: 8px;
+  margin: 0;
+}
+
+/* A short note above the shelf, as while posting it to Steam. */
+.shelf-notice {
+  position: absolute;
+  right: 10px;
+  max-width: var(--shelf-width);
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: linear-gradient(to bottom, var(--rail-top) 0 1px, #1d2024 1px, var(--rail-face));
+  color: #eef0f2;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 10px 24px -4px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.shelf-notice[hidden] {
+  display: none;
 }
 
 /* What follows the cursor while dragging out: the slab alone, with room for its shadow. */

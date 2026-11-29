@@ -311,6 +311,145 @@ h2 {
   text-align: center;
 }
 
+/* Slider: a pill track filled in lilac, with a round card-stock grip. */
+input[type="range"] {
+  --fill: 50%;
+  flex: none;
+  width: 124px;
+  height: 20px;
+  margin: 0;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--divider) var(--fill), var(--line-strong) var(--fill));
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(0, 0, 0, 0.15);
+  transition: transform 0.15s var(--lift);
+}
+
+input[type="range"]:hover::-webkit-slider-thumb {
+  transform: scale(1.12);
+}
+
+input[type="range"]:focus-visible {
+  outline-offset: 4px;
+  border-radius: 999px;
+}
+
+.range-value {
+  min-width: 38px;
+  text-align: right;
+}
+
+/* A round button beside a control. */
+.icon-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin-left: -4px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.icon-btn svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.icon-btn:hover:not(:disabled) {
+  border-color: var(--divider);
+  background: var(--divider);
+  color: var(--on-divider);
+}
+
+.icon-btn:disabled {
+  color: var(--line-hover);
+  cursor: default;
+}
+
+.toggle {
+  cursor: pointer;
+}
+
+/* A pill switch drawn over the native checkbox, which keeps keyboard and screen reader support. */
+.toggle input {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 22px;
+  margin: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--sunk);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.toggle input::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.2s var(--lift), background 0.15s;
+}
+
+.toggle:hover input:not(:checked, :disabled) {
+  border-color: var(--line-hover);
+}
+
+.toggle:has(input:disabled) {
+  cursor: default;
+}
+
+.toggle:has(input:disabled) .setting-label,
+.toggle input:disabled {
+  opacity: 0.5;
+}
+
+.toggle input:disabled {
+  cursor: default;
+}
+
+.toggle input:checked {
+  border-color: var(--divider);
+  background: var(--divider);
+}
+
+.toggle input:checked::after {
+  transform: translateX(18px);
+  background: var(--on-divider);
+}
+
 /* Segmented pills: the chosen segment is a lilac divider card. */
 .seg {
   flex: none;
@@ -344,6 +483,111 @@ h2 {
 .seg button[aria-pressed="true"] {
   background: var(--divider);
   color: var(--on-divider);
+}
+
+/* A `.seg` made sliding by seg.ts: the selection is one pill thumb behind the buttons, which
+   glides from one to the next and can be dragged along the track onto another. */
+.seg-live {
+  position: relative;
+  isolation: isolate;
+}
+
+.seg-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  z-index: -1;
+  width: var(--w, 0);
+  transform: translateX(var(--x, 0));
+  border-radius: 999px;
+  background: var(--divider);
+  pointer-events: none;
+}
+
+/* A quick ease-out with no overshoot: overshooting the last button would push the thumb off
+   the end of the track. */
+.seg-thumb.glide {
+  transition:
+    transform 0.38s cubic-bezier(0.2, 0.9, 0.25, 1),
+    width 0.38s cubic-bezier(0.2, 0.9, 0.25, 1),
+    box-shadow 0.2s ease;
+}
+
+.seg-live button[aria-pressed="true"] {
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+}
+
+/* Held, the thumb swells a touch, by a ring rather than a scale so it never widens the track's
+   scrollable area; dragged, it follows the pointer exactly, its size set frame by frame. */
+.seg-live.pressed .seg-thumb {
+  box-shadow: 0 0 0 2px var(--divider);
+}
+
+.seg-live.dragging .seg-thumb {
+  transition: box-shadow 0.2s ease;
+}
+
+/* A button pinned to the start of a scrolling `.seg`: the other buttons and the thumb slide
+   away behind it. It is backed in the window's ground, out over the track's padding, and draws
+   its own pressed pill above that backing, where the thumb can't be seen. */
+.seg-live > .seg-pin {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+}
+
+.seg-live > .seg-pin::before,
+.seg-live > .seg-pin::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+
+.seg-live > .seg-pin::before {
+  inset: -2px 0 -2px -2px;
+  z-index: -2;
+  border-radius: 0 999px 999px 0;
+  background: var(--ground);
+  transition: box-shadow 0.2s;
+}
+
+/* Once buttons have scrolled under it, a soft shadow off its edge lifts it above them. */
+.seg-live.scrolled > .seg-pin::before {
+  box-shadow: 8px 0 10px -8px rgb(0 0 0 / 0.55);
+}
+
+/* A faint wash of the accent sets it apart from the plain buttons beside it. */
+.seg-live > .seg-pin::after {
+  inset: 0;
+  z-index: -1;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--divider) 16%, transparent);
+  transition:
+    background 0.15s,
+    box-shadow 0.2s ease;
+}
+
+.seg-live > .seg-pin[aria-pressed="true"]::after {
+  background: var(--divider);
+}
+
+/* Held on the pinned button, the thumb is hidden behind it and its swell would peek out past
+   the backing's edge, so the pinned button swells its own pill instead. */
+.seg-live.pressed > .seg-pin[aria-pressed="true"]::after {
+  box-shadow: 0 0 0 2px var(--divider);
+}
+
+.seg-live.pressed:has(> .seg-pin[aria-pressed="true"]) .seg-thumb {
+  box-shadow: none;
+}
+
+.seg-live.dragging,
+.seg-live.dragging button {
+  cursor: grabbing;
+  user-select: none;
 }
 
 .seg-count {

@@ -1,0 +1,618 @@
+@import "./window.css";
+/* The slabs, rails and picture frames, drawn exactly as on the shelf (src/slabs.ts). The page's
+   own styles below come after, so its ground and scrolling win over the shelf window's. */
+@import "./shelf.css";
+
+/* The exporter: the set of pictures down the left, the selected one on the bench in the middle,
+   its options on the right, and the export buttons along the foot. */
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  background: var(--ground);
+  user-select: auto;
+}
+
+.ex-app {
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr) 300px;
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: 100%;
+}
+
+.ex-app[hidden] {
+  display: none;
+}
+
+.ex-editor {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.ex-side,
+.ex-options {
+  overflow-y: auto;
+  padding: 20px 16px 24px;
+}
+
+.ex-side {
+  border-right: 1px solid var(--line);
+}
+
+.ex-options {
+  border-left: 1px solid var(--line);
+}
+
+.ex-side-head {
+  display: flex;
+  align-items: flex-end;
+  margin-bottom: 0;
+}
+
+.ex-shelves-head {
+  margin-top: 28px;
+}
+
+/* The pictures in the set, each a tile on the divider card's panel. */
+.ex-images,
+.ex-shelves,
+.ex-game-list {
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border-radius: 0 8px 8px 8px;
+  background: var(--panel);
+}
+
+.ex-image {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 0 8px;
+  border-radius: 6px;
+}
+
+.ex-image + .ex-image {
+  margin-top: 2px;
+}
+
+.ex-image.selected {
+  background: var(--divider);
+  color: var(--on-divider);
+}
+
+.ex-image input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--divider);
+}
+
+.ex-image.selected input {
+  accent-color: var(--on-divider);
+}
+
+.ex-image-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+  padding: 8px 8px 8px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ex-image-name,
+.ex-shelf-name,
+.ex-game-name {
+  overflow: hidden;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ex-image-meta {
+  overflow: hidden;
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0.75;
+}
+
+.ex-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ex-add .select {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.btn svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.ex-shelf {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+}
+
+.ex-shelf + .ex-shelf {
+  border-top: 1px solid var(--line);
+}
+
+.ex-shelf-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.ex-empty {
+  padding: 8px;
+  font-size: 12px;
+  list-style: none;
+}
+
+.ex-new-shelf {
+  margin-top: 10px;
+}
+
+/* The bench the picture is set out on: the shelf's own dark, in either theme. */
+.ex-stage-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 20px;
+}
+
+.ex-stage {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background:
+    radial-gradient(90% 80% at 50% 0%, rgba(255, 255, 255, 0.05), transparent 70%),
+    var(--bench);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.ex-frame-holder {
+  position: relative;
+  box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.9);
+}
+
+/* The picture at its own size (in exportFrame's plain holder), scaled to fit from its top-left corner. */
+.ex-frame-holder > * {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+
+.ex-stage-size {
+  margin: 10px 0 0;
+  text-align: center;
+  font-size: 12px;
+}
+
+.ex-stage-error {
+  max-width: 420px;
+  padding: 0 20px;
+  color: var(--muted);
+  text-align: center;
+}
+
+/* Options: small groups, each under a quiet heading. */
+.ex-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 0;
+}
+
+.ex-group + .ex-group {
+  border-top: 1px solid var(--line);
+}
+
+.ex-group:first-child {
+  padding-top: 0;
+}
+
+.ex-group-title {
+  margin: 0;
+  font-family: var(--label-face);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.ex-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+}
+
+.ex-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.ex-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ex-options .select {
+  width: 100%;
+  max-width: none;
+}
+
+.ex-options input[type="range"] {
+  width: 150px;
+}
+
+.ex-options .seg {
+  flex-wrap: wrap;
+}
+
+.ex-custom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ex-custom .input {
+  width: 90px;
+}
+
+.ex-color {
+  width: 44px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+}
+
+.ex-spec-actions {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.ex-remove:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* The export buttons along the foot, the main one in the divider's lilac. */
+.ex-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.ex-status {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ex-ticked {
+  font-size: 12px;
+}
+
+.btn-primary {
+  border-color: var(--divider);
+  background: var(--divider);
+  color: var(--on-divider);
+}
+
+.btn-primary:hover:not(:disabled) {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--ground);
+}
+
+/* ------------------------------------------------------------ Game shelf editor */
+
+.ex-games {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ex-games .ex-game-list {
+  flex: 1;
+  overflow-y: auto;
+  border-radius: 8px;
+}
+
+.ex-games .ex-side-head {
+  margin-bottom: -10px;
+}
+
+.ex-games .ex-side-head + .input {
+  margin-top: 10px;
+}
+
+.ex-game {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ex-game:hover {
+  background: var(--panel-hover);
+}
+
+.ex-game[aria-pressed="true"] {
+  background: var(--divider);
+  color: var(--on-divider);
+}
+
+.ex-game[aria-pressed="true"] .muted {
+  color: inherit;
+  opacity: 0.7;
+}
+
+.ex-game-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.ex-editor-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  min-height: 0;
+  padding: 20px;
+}
+
+.ex-editor-stage {
+  flex: 0 0 auto;
+  height: min(46vh, 380px);
+}
+
+.ex-picks-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.ex-picks-head h2 {
+  font-size: 16px;
+}
+
+.ex-picks-head .muted {
+  font-size: 12px;
+}
+
+/* The game's achievements as small tiles; those on the shelf carry the lemon sticker's edge. */
+.ex-picks {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  align-content: start;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.ex-pick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.ex-pick:hover {
+  background: var(--panel-hover);
+}
+
+.ex-pick.on {
+  border-color: var(--sticker);
+  background: color-mix(in srgb, var(--sticker) 10%, var(--panel));
+}
+
+.ex-pick-icon {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: #0d1014;
+}
+
+.ex-pick-icon img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ex-pick-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ex-pick-title {
+  overflow: hidden;
+  max-width: 100%;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ex-pick-grade {
+  font-size: 9px;
+}
+
+.ex-pick-grade .grade-tier,
+.ex-pick-grade .grade-pct {
+  padding: 2px 4px 1px;
+}
+
+/* The order of the shelf: each rail a drop target holding its achievements as chips. */
+.ex-order {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ex-level {
+  padding: 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 6px;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.ex-level.drop {
+  border-color: var(--divider);
+  background: color-mix(in srgb, var(--divider) 10%, transparent);
+}
+
+.ex-level-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.ex-level-name {
+  flex: 1;
+  font-weight: 600;
+}
+
+.ex-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 24px;
+}
+
+.ex-chip {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--panel-hover);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: grab;
+}
+
+.ex-chip.dragging {
+  opacity: 0.4;
+}
+
+/* Backdrop choices: thumbnails, the chosen one ringed in lilac. */
+.ex-backdrops {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.ex-backdrop {
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 5px;
+  background: var(--sunk);
+  cursor: pointer;
+}
+
+.ex-backdrop img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ex-backdrop[aria-checked="true"] {
+  border-color: var(--divider);
+}
+
+.ex-file {
+  align-self: flex-start;
+}
+
+.ex-editor-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.ex-editor-actions .link {
+  margin-right: auto;
+}
+
+.ex-editor-actions .link[hidden] {
+  display: none;
+}
+
+#editor-status {
+  margin-top: 10px;
+  white-space: normal;
+}

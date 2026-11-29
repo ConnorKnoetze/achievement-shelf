@@ -348,8 +348,8 @@ The setup windows have their own form language. Small controls are pills (999px)
 
 ### Certificate (tooltip)
 - Black anodised stock (the rail's face with its lit top edge), 6px radius, 264px wide, light text. The game banner bleeds across the top and fades into the black at its foot.
-- The achievement icon, in the slab's dark insert with an acrylic edge, rises 26px into the banner's foot; the title and a "Game · date" meta line sit beside it.
-- Then the description (omitted when there is none), and a foot below a hairline: the grade chip and percent on the left, the Platinum chip on the right when the achievement completed its game. Ungraded is an outlined chip with a quiet "No rarity data".
+- The achievement icon, in the slab's dark insert with an acrylic edge, rises 26px into the banner's foot, carrying the slab's Platinum strip when the achievement completed its game; the title and a "Game · date" meta line sit beside it.
+- Then the description (omitted when there is none), and a foot below a hairline: the grade chip and percent on the left, and the game's play time on the right, printed like the percent ("42 H" with a muted "played", which drops under the figure when the row is full). The play time is left out for launchers that don't record it. Ungraded is an outlined chip with a quiet "No rarity data".
 - It fades in and rises 4px when shown (off under reduced motion).
 
 ### Placard
@@ -384,7 +384,7 @@ The setup windows have their own form language. Small controls are pills (999px)
 - **Scroll-spy:** the letter at the top of the bin pops out as a full divider card, nudged 7px outward with the divider pop shadow (0.22s expo-out).
 
 ### Cover sleeve (picker)
-- The game's cover at its own 460:215 ratio in a 3px sleeve with the sleeve shadow, its name (600, 14px, one line) and a muted "Steam · 12 unlocked" meta line under it. It lifts 4px on hover or focus.
+- The game's cover at its own 460:215 ratio in a 3px sleeve with the sleeve shadow, its name (600, 14px, one line) and a muted "Steam · 12 unlocked · 42 h" meta line under it (the play time only for launchers that record it). It lifts 4px on hover or focus.
 - **No cover:** a drawn record in lilac-grey with the game's letter on its label, never a placeholder image.
 - **Sticker:** when the game has trophies up, a 56px lemon sticker tilted −9° overhangs the top-right corner, printing the count and "on shelf".
 

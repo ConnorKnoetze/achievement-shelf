@@ -47,24 +47,35 @@ pub enum DragEnd {
 }
 
 #[cfg(windows)]
-pub use windows_impl::drag_file;
+pub use windows_impl::{drag_file, release_carrier};
 
 #[cfg(not(windows))]
-pub fn drag_file(_file: &Path, _image: DragImage, _over_shelf: OverShelf) -> Result<DragEnd, String> {
+pub fn drag_file(
+    _file: &Path,
+    _image: DragImage,
+    _over_shelf: OverShelf,
+    _on_start: impl FnOnce(),
+) -> Result<DragEnd, String> {
     Err("dragging achievements out is only supported on Windows".into())
 }
+
+#[cfg(not(windows))]
+pub fn release_carrier() {}
 
 #[cfg(windows)]
 mod windows_impl {
     use super::{DragEnd, DragImage, OverShelf, Path, Swing};
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     use std::rc::Rc;
-    use std::time::Instant;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::time::{Duration, Instant};
     use windows::core::{implement, w, Ref, BOOL, HRESULT, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{
         COLORREF, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, HWND, POINT, S_OK,
         SIZE,
     };
+    use windows::Win32::Graphics::Dwm::DwmFlush;
     use windows::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
         BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
@@ -83,9 +94,10 @@ mod windows_impl {
         SHCreateStdEnumFmtEtc, SHDRAGIMAGE,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GetAncestor, GetClassNameW, GetCursorPos, GetWindowThreadProcessId, KillTimer,
-        SetTimer, ShowWindow, UpdateLayeredWindow, WindowFromPoint, GA_ROOT, SW_SHOWNOACTIVATE, ULW_ALPHA,
-        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DestroyWindow, DispatchMessageW, GetAncestor, GetClassNameW, GetCursorPos,
+        GetWindowThreadProcessId, PeekMessageW, ShowWindow, TranslateMessage, UpdateLayeredWindow, WindowFromPoint,
+        GA_ROOT, MSG, PM_REMOVE, SW_SHOWNOACTIVATE, ULW_ALPHA, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     #[implement(IDropSource)]
@@ -114,9 +126,9 @@ mod windows_impl {
             }
         }
 
-        // Called as the mouse moves, so the carried slab keeps up with the cursor between ticks.
+        // The carried slab follows the cursor on its own thread (see `Carrier`), so it never
+        // waits on the drag loop or on the target under the cursor.
         fn GiveFeedback(&self, _effect: DROPEFFECT) -> HRESULT {
-            update_follower();
             DRAGDROP_S_USEDEFAULTCURSORS
         }
     }
@@ -286,11 +298,9 @@ mod windows_impl {
     const SWING_PER_SPEED: f64 = 0.02;
     const MAX_SWING: f64 = 22.0;
     const SPEED_SMOOTHING: f64 = 0.05;
-    /// Milliseconds between frames while the cursor is still; Windows rounds it to its tick.
-    const FRAME_MS: u32 = 10;
-
     /// A click-through, topmost window holding the slab under the cursor. Being transparent to
-    /// the mouse, it is never the drop target or the window `over_refused_target` finds.
+    /// the mouse, it is never the drop target or the window `over_refused_target` finds. It
+    /// lives on its carrier's thread (see `Carrier`).
     struct Follower {
         window: HWND,
         dc: HDC,
@@ -304,31 +314,14 @@ mod windows_impl {
         width: i32,
         height: i32,
         hotspot: (f64, f64),
-        timer: usize,
         swing: Swing,
         pixel_ratio: f64,
         last_x: i32,
         last_time: Instant,
         /// The angle last drawn, to skip redrawing a slab at rest.
         drawn: Option<f64>,
-    }
-
-    thread_local! {
-        static FOLLOWER: RefCell<Option<Follower>> = const { RefCell::new(None) };
-    }
-
-    unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
-        update_follower();
-    }
-
-    fn update_follower() {
-        FOLLOWER.with(|f| {
-            if let Ok(mut f) = f.try_borrow_mut() {
-                if let Some(f) = f.as_mut() {
-                    f.update();
-                }
-            }
-        });
+        /// Where the window was last put, to skip updating a window that has not moved.
+        placed: Option<POINT>,
     }
 
     impl Follower {
@@ -378,16 +371,15 @@ mod windows_impl {
                     width: image.width as i32,
                     height: image.height as i32,
                     hotspot: (hx, hy),
-                    timer: 0,
                     swing,
                     pixel_ratio: if image.pixel_ratio > 0.0 { image.pixel_ratio } else { 1.0 },
                     last_x: cursor.x,
                     last_time: Instant::now(),
                     drawn: None,
+                    placed: None,
                 };
                 follower.update();
                 let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
-                follower.timer = SetTimer(None, 0, FRAME_MS, Some(tick));
                 Ok(follower)
             }
         }
@@ -414,11 +406,16 @@ mod windows_impl {
                 self.last_time = now;
             }
             let angle = CARRY_TILT + self.swing.angle;
-            if self.drawn.is_none_or(|drawn| (drawn - angle).abs() > 0.01) {
+            let redraw = self.drawn.is_none_or(|drawn| (drawn - angle).abs() > 0.01);
+            if redraw {
                 self.draw(angle);
                 self.drawn = Some(angle);
             }
             let position = POINT { x: cursor.x - self.side / 2, y: cursor.y - self.side / 2 };
+            if !redraw && self.placed == Some(position) {
+                return;
+            }
+            self.placed = Some(position);
             let size = SIZE { cx: self.side, cy: self.side };
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
@@ -493,9 +490,6 @@ mod windows_impl {
     impl Drop for Follower {
         fn drop(&mut self) {
             unsafe {
-                if self.timer != 0 {
-                    let _ = KillTimer(None, self.timer);
-                }
                 let _ = DestroyWindow(self.window);
                 SelectObject(self.dc, self.previous);
                 let _ = DeleteDC(self.dc);
@@ -504,12 +498,123 @@ mod windows_impl {
         }
     }
 
+    /*
+     * The follower runs on a thread of its own, paced by the display: each frame it reads the
+     * cursor, steps the swing, and moves the window. The OS drag loop on the UI thread only
+     * hears from the mouse as fast as the target under it answers, which is uneven, and a
+     * timer there ticks at 64 Hz whatever the display's rate.
+     */
+    struct Carrier {
+        stop: Arc<AtomicBool>,
+        /// The swing as last drawn, for handing back to the shelf.
+        swing: Arc<Mutex<Swing>>,
+    }
+
+    impl Carrier {
+        /// Shows the slab under the cursor, swinging from `swing`; returns once it is shown.
+        fn start(image: &DragImage, swing: Swing) -> Result<Self, String> {
+            let image = DragImage { rgba: image.rgba.clone(), swing: None, ..*image };
+            let stop = Arc::new(AtomicBool::new(false));
+            let shared = Arc::new(Mutex::new(swing));
+            let (ready, shown) = mpsc::channel();
+            let (thread_stop, thread_swing) = (stop.clone(), shared.clone());
+            std::thread::spawn(move || {
+                let mut follower = match Follower::new(&image, swing) {
+                    Ok(follower) => follower,
+                    Err(e) => return drop(ready.send(Err(e.to_string()))),
+                };
+                let _ = ready.send(Ok(()));
+                let mut message = MSG::default();
+                while !thread_stop.load(Ordering::Relaxed) {
+                    unsafe {
+                        while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                            let _ = TranslateMessage(&message);
+                            DispatchMessageW(&message);
+                        }
+                    }
+                    follower.update();
+                    *thread_swing.lock().unwrap() = follower.swing;
+                    // Waits for the next frame the display composes. It can come back at once
+                    // when nothing on screen changed; then this waits a little itself.
+                    let waited = Instant::now();
+                    if unsafe { DwmFlush() }.is_err() || waited.elapsed() < Duration::from_millis(1) {
+                        std::thread::sleep(Duration::from_millis(4));
+                    }
+                }
+            });
+            shown.recv().map_err(|e| e.to_string())??;
+            Ok(Self { stop, swing: shared })
+        }
+
+        fn swing(&self) -> Swing {
+            *self.swing.lock().unwrap()
+        }
+    }
+
+    impl Drop for Carrier {
+        /// Takes the slab away within a frame. The UI thread does not wait for that.
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// A slab brought back over the shelf is still carried until the shelf has drawn its own,
+    /// so it never vanishes in between (see `release_carrier`).
+    static HANDED_BACK: Mutex<Option<(u64, Carrier)>> = Mutex::new(None);
+    static HAND_BACKS: AtomicU64 = AtomicU64::new(0);
+    /// How long the slab is carried for a shelf that never says it has drawn it.
+    const HAND_BACK_LIMIT: Duration = Duration::from_millis(500);
+
+    fn hand_back(carrier: Carrier) {
+        let id = HAND_BACKS.fetch_add(1, Ordering::Relaxed);
+        *HANDED_BACK.lock().unwrap() = Some((id, carrier));
+        std::thread::spawn(move || {
+            std::thread::sleep(HAND_BACK_LIMIT);
+            let mut handed = HANDED_BACK.lock().unwrap();
+            if handed.as_ref().is_some_and(|(current, _)| *current == id) {
+                *handed = None;
+            }
+        });
+    }
+
+    /// The shelf has drawn the slab brought back to it: the one carried here goes.
+    pub fn release_carrier() {
+        HANDED_BACK.lock().unwrap().take();
+    }
+
     /// Drags `file` until the mouse button is released or the cursor comes back over the shelf.
+    /// `on_start` runs once the slab is carried here, for the shelf to stop drawing its own.
     /// Must be called on the UI thread, with the button down.
-    pub fn drag_file(file: &Path, image: DragImage, over_shelf: OverShelf) -> Result<DragEnd, String> {
+    pub fn drag_file(
+        file: &Path,
+        image: DragImage,
+        over_shelf: OverShelf,
+        on_start: impl FnOnce(),
+    ) -> Result<DragEnd, String> {
         if image.rgba.len() != image.width as usize * image.height as usize * 4 {
             return Err("drag image size does not match its pixels".into());
         }
+        release_carrier();
+        // The carrier shows the slab; the shell then gets a blank image, so targets that draw
+        // the drag image themselves don't show a second, still slab. Without a carrier (with
+        // reduced motion, or if it cannot be made), the shell shows the slab. It is started
+        // first, so the slab is in the cursor's hand again as soon as it can be.
+        let carrier = image.swing.and_then(|swing| {
+            Carrier::start(&image, swing)
+                .inspect_err(|e| eprintln!("achievement-shelf: cannot carry the slab swinging: {e}"))
+                .ok()
+        });
+        let mut on_start = Some(on_start);
+        if carrier.is_some() {
+            if let Some(start) = on_start.take() {
+                start();
+            }
+        }
+        let shown = if carrier.is_some() {
+            DragImage { rgba: vec![0; 4], width: 1, height: 1, hotspot: (0, 0), swing: None, pixel_ratio: 1.0 }
+        } else {
+            image
+        };
         unsafe {
             // Already done by the window's event loop; harmless again.
             let _ = OleInitialize(None);
@@ -517,20 +622,6 @@ mod windows_impl {
                 SHCreateItemFromParsingName(&HSTRING::from(file.as_os_str()), None).map_err(|e| e.to_string())?;
             let shell_data: IDataObject = item.BindToHandler(None, &BHID_DataObject).map_err(|e| e.to_string())?;
             let data: IDataObject = GatedData(shell_data).into();
-
-            // The follower carries the slab; the shell then gets a blank image, so targets that
-            // draw the drag image themselves don't show a second, still slab. Without a
-            // follower (with reduced motion, or if it cannot be made), the shell shows the slab.
-            let follower = image.swing.and_then(|swing| {
-                Follower::new(&image, swing)
-                    .inspect_err(|e| eprintln!("achievement-shelf: cannot carry the slab swinging: {e}"))
-                    .ok()
-            });
-            let shown = if follower.is_some() {
-                DragImage { rgba: vec![0; 4], width: 1, height: 1, hotspot: (0, 0), swing: None, pixel_ratio: 1.0 }
-            } else {
-                image
-            };
 
             let bitmap = bitmap(&shown).map_err(|e| e.to_string())?;
             let helper: Option<IDragSourceHelper> = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
@@ -548,14 +639,20 @@ mod windows_impl {
             let returned = Rc::new(Cell::new(None));
             let source: IDropSource = DropSource { over_shelf, returned: returned.clone() }.into();
             let mut effect = DROPEFFECT::default();
-            FOLLOWER.with(|f| *f.borrow_mut() = follower);
+            if let Some(start) = on_start.take() {
+                start();
+            }
             let _ = DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect);
-            let follower = FOLLOWER.with(|f| f.borrow_mut().take());
             Ok(match returned.get() {
                 Some(cursor) => DragEnd::Returned {
                     x: cursor.x,
                     y: cursor.y,
-                    swing: follower.map(|f| f.swing).unwrap_or_default(),
+                    swing: carrier.map(|c| {
+                        let swing = c.swing();
+                        hand_back(c);
+                        swing
+                    })
+                    .unwrap_or_default(),
                 },
                 None => DragEnd::Done,
             })

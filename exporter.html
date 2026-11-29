@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Export shelf pictures</title>
+    <link rel="stylesheet" href="/src/exporter.css" />
+  </head>
+  <body data-view="pictures">
+    <!-- Pictures: the set of pictures to export, the selected one's preview, and its options. -->
+    <div class="ex-app" id="pictures-view">
+      <aside class="ex-side" aria-labelledby="set-heading">
+        <div class="ex-side-head">
+          <h2 id="set-heading" class="divider-card">Pictures</h2>
+        </div>
+        <ul id="image-list" class="ex-images" aria-label="Pictures in the set"></ul>
+        <div class="ex-add">
+          <button id="add-main" class="btn" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>Main shelf
+          </button>
+          <select id="add-game" class="select" aria-label="Add a picture of a game shelf"></select>
+        </div>
+
+        <div class="ex-side-head ex-shelves-head">
+          <h2 id="shelves-heading" class="divider-card">Game shelves</h2>
+        </div>
+        <ul id="shelf-list" class="ex-shelves" aria-labelledby="shelves-heading"></ul>
+        <button id="new-shelf" class="btn ex-new-shelf" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>New game shelf
+        </button>
+      </aside>
+
+      <main class="ex-stage-wrap">
+        <div id="stage" class="ex-stage case" aria-live="polite"></div>
+        <p id="stage-size" class="ex-stage-size muted"></p>
+      </main>
+
+      <aside id="options" class="ex-options" aria-label="Picture options"></aside>
+
+      <footer class="ex-bar">
+        <p id="status" class="ex-status" role="status"></p>
+        <span id="ticked" class="ex-ticked muted"></span>
+        <button id="copy" class="btn" type="button" title="Copy the selected picture">Copy</button>
+        <button id="save" class="btn" type="button">Save PNGs...</button>
+        <button id="post" class="btn btn-primary" type="button">Post to Steam</button>
+      </footer>
+    </div>
+
+    <!-- Game shelf editor: choose a game, then curate its achievements onto rails. -->
+    <div class="ex-app ex-editor" id="editor-view" hidden>
+      <aside class="ex-side ex-games">
+        <div class="ex-side-head">
+          <h2 class="divider-card">Game</h2>
+        </div>
+        <input id="game-search" class="input" type="search" placeholder="Search games" aria-label="Search games" />
+        <ul id="game-list" class="ex-game-list" aria-label="Games"></ul>
+      </aside>
+
+      <main class="ex-editor-main">
+        <div id="editor-stage" class="ex-stage ex-editor-stage case"></div>
+        <div class="ex-picks-head">
+          <h2 id="picks-heading">Achievements</h2>
+          <span id="picks-hint" class="muted">Click an achievement to put it on the shelf, or click it again to take it off.</span>
+        </div>
+        <div id="picks" class="ex-picks" aria-labelledby="picks-heading"></div>
+      </main>
+
+      <aside class="ex-options" aria-label="Game shelf">
+        <section class="ex-group">
+          <label class="ex-field">
+            <span class="setting-label">Name</span>
+            <input id="shelf-name" class="input" type="text" maxlength="80" />
+          </label>
+          <div class="ex-row">
+            <span class="setting-label">Per rail</span>
+            <div class="stepper" role="group" aria-label="Achievements a rail">
+              <button id="per-row-remove" type="button" aria-label="Fewer a rail">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12" /></svg>
+              </button>
+              <output id="per-row" class="figure"></output>
+              <button id="per-row-add" type="button" aria-label="More a rail">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12" /></svg>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section class="ex-group">
+          <h3 class="ex-group-title">Order</h3>
+          <p class="setting-hint">Drag to reorder or move between rails.</p>
+          <div id="order" class="ex-order"></div>
+          <button id="add-level" class="link" type="button">Add a rail</button>
+        </section>
+
+        <section class="ex-group">
+          <h3 class="ex-group-title">Backdrop</h3>
+          <div id="backdrops" class="ex-backdrops" role="radiogroup" aria-label="Backdrop"></div>
+          <label class="btn ex-file">
+            Choose a picture...
+            <input id="backdrop-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+          </label>
+          <div class="ex-row">
+            <label class="setting-label" for="shelf-dim">Darken</label>
+            <input id="shelf-dim" type="range" min="0" max="0.9" step="0.05" />
+          </div>
+          <div class="ex-row">
+            <label class="setting-label" for="shelf-blur">Blur</label>
+            <input id="shelf-blur" type="range" min="0" max="24" step="1" />
+          </div>
+        </section>
+
+        <div class="ex-editor-actions">
+          <button id="editor-delete" class="link" type="button">Delete shelf</button>
+          <button id="editor-cancel" class="btn" type="button">Cancel</button>
+          <button id="editor-save" class="btn btn-primary" type="button">Save shelf</button>
+        </div>
+        <p id="editor-status" class="ex-status" role="status"></p>
+      </aside>
+    </div>
+
+    <script type="module" src="/src/exporter.ts"></script>
+  </body>
+</html>
