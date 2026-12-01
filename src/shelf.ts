@@ -2,19 +2,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { dropPlace, findPlace, moveTo, type LevelGeometry } from "./levels";
 import { formatDuration } from "./playtime";
+import { openRadial, RADIAL_ICONS, radialOpen, type RadialItem } from "./radial";
 import { platinumLabel, rarityTier } from "./rarity";
 import { pngBase64, renderCanvas, rgbaBase64 } from "./share";
 import {
-  DEFAULT_FRAME,
   el,
-  exportFrame,
-  FRAME_SCALE,
   gameKeyOf,
   gradeLabel,
   iconInsert,
   keyOf,
   slotElement,
-  type FrameLevel,
   type ShelfItem,
 } from "./slabs";
 
@@ -206,15 +203,45 @@ window.addEventListener("blur", () => {
   if (pinned) hideTooltip();
 });
 
-// Right-clicking the shelf shows the tray menu instead of the webview's own menu; over a
-// trophy, the menu can also remove it.
-document.addEventListener("contextmenu", (event) => {
+// The shelf's right-click wheel (see radial.ts) stands in for the webview's own menu.
+document.addEventListener("contextmenu", (event) => event.preventDefault());
+
+/** What `shelf_action` in lib.rs can do. */
+type ShelfAction = "refresh" | "choose_trophies" | "export" | "settings" | "quit";
+
+const shelfAction = (action: ShelfAction) => () => void invoke("shelf_action", { action }).catch(console.error);
+
+/** The wheel's wedges, clockwise from the top. Remove is always there, so the others never move. */
+function wheelItems(trophy: ShelfItem | undefined): RadialItem[] {
+  return [
+    { label: "Refresh", short: "Refresh", icon: RADIAL_ICONS.refresh, run: shelfAction("refresh") },
+    { label: "Choose trophies", short: "Trophies", icon: RADIAL_ICONS.trophies, run: shelfAction("choose_trophies") },
+    { label: "Export shelf pictures", short: "Export", icon: RADIAL_ICONS.export, run: shelfAction("export") },
+    { label: "Settings", short: "Settings", icon: RADIAL_ICONS.settings, run: shelfAction("settings") },
+    { label: "Quit", short: "Quit", icon: RADIAL_ICONS.quit, danger: true, run: shelfAction("quit") },
+    {
+      label: "Remove from trophies",
+      short: "Remove",
+      icon: RADIAL_ICONS.remove,
+      danger: true,
+      disabled: !trophy,
+      run: () => {
+        if (!trophy) return;
+        const key = { source: trophy.source, gameId: trophy.gameId, apiName: trophy.apiName };
+        invoke("remove_trophy", { key }).catch(console.error);
+      },
+    },
+  ];
+}
+
+// A right press anywhere on the shelf opens the wheel; over a trophy, it can also remove it.
+shelvesEl.addEventListener("pointerdown", (event) => {
+  if (event.button !== 2 || drag) return;
   event.preventDefault();
-  if (pinned) hideTooltip();
+  hideTooltip();
+  resetTilt();
   const slot = (event.target as Element).closest<HTMLElement>(".slot");
-  const item = slot && trophyOf.get(slot);
-  const trophy = item ? { source: item.source, gameId: item.gameId, apiName: item.apiName } : null;
-  invoke("show_shelf_menu", { trophy }).catch(console.error);
+  openRadial(event, wheelItems((slot && trophyOf.get(slot)) ?? undefined), { onOpen: reportHitRect, onClose: reportHitRect });
 });
 
 /*
@@ -1026,9 +1053,10 @@ function renderMessage(text: string) {
  * to the desktop. The device pixel ratio includes the shelf's zoom. While a slab is carried the
  * whole window takes the mouse: the pointer has to get `DRAG_OUT_MARGIN` past the shelf to drag
  * it out, and a window letting the mouse through there would stop the drag's pointer events.
+ * The same goes while the right-click wheel is open, which reaches past the shelf.
  */
 function reportHitRect() {
-  const r = drag?.ghost
+  const r = drag?.ghost || radialOpen()
     ? { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
     : shelvesEl.getBoundingClientRect();
   const px = window.devicePixelRatio;
@@ -1151,123 +1179,6 @@ listen<{ rows: number; trophyRows: number; perRow: number }>("shelf-layout", ({ 
   // The new counts outdate any refresh still on its way.
   refreshSeq++;
   renderShelf({ ...lastShelf, rows: payload.rows, trophyRows: payload.trophyRows, perRow: payload.perRow });
-});
-
-/*
- * Posting the shelf to the Steam profile (the menu's "Post shelf to Steam profile..."): the shelf
- * is drawn as it stands, at rest, on an opaque background (Steam shows artwork on its own dark
- * page, and the shelf window is see-through), and the backend uploads it as artwork. The
- * picture is framed for a Featured Artwork Showcase (`DEFAULT_FRAME` in slabs.ts), the shelf
- * laid out afresh to fill it. The exporter window makes other pictures from the same parts.
- */
-
-/** The shelf's levels as they stand, at rest: nothing lifted, carried or tilted. */
-function levelsAtRest(): FrameLevel[] {
-  return [...shelvesEl.querySelectorAll<HTMLElement>(".row")].map((row) => ({
-    trophy: row.classList.contains("trophy"),
-    slots: [...row.querySelectorAll<HTMLElement>(".slot")].map((slot) => {
-      const copy = slot.cloneNode(true) as HTMLElement;
-      copy.classList.remove("pinned", "drag-source");
-      copy.querySelectorAll<HTMLElement>(".slab").forEach((slab) => slab.removeAttribute("style"));
-      return copy;
-    }),
-  }));
-}
-
-/** The posted picture of the shelf as it stands. */
-const steamShot = () => exportFrame(levelsAtRest(), perRow, DEFAULT_FRAME);
-
-const noticeEl = el("div", "shelf-notice");
-noticeEl.hidden = true;
-document.body.append(noticeEl);
-let noticeTimer: number | undefined;
-
-/** Shows `text` just above the shelf; for `ms` milliseconds, or until the next notice if none. */
-function showNotice(text: string, ms?: number) {
-  window.clearTimeout(noticeTimer);
-  noticeEl.textContent = text;
-  noticeEl.style.bottom = `${shelvesEl.offsetHeight + 8}px`;
-  noticeEl.hidden = false;
-  if (ms !== undefined) noticeTimer = window.setTimeout(() => (noticeEl.hidden = true), ms);
-}
-
-let posting = false;
-
-async function postShelfToSteam() {
-  if (posting || !lastShelf) return;
-  posting = true;
-  showNotice("Posting your shelf to Steam…");
-  try {
-    const shot = steamShot();
-    const png = await pngBase64(await renderCanvas(shot, FRAME_SCALE));
-    await invoke<string>("post_shelf_to_steam", { png });
-    showNotice("Posted, replacing your last shelf picture. Pick it in a Featured Artwork Showcase to show it on your profile.", 8000);
-  } catch (err) {
-    console.error("cannot post the shelf to Steam:", err);
-    showNotice(String(err), 8000);
-  } finally {
-    posting = false;
-  }
-}
-
-listen("steam-post-requested", () => void postShelfToSteam());
-
-/*
- * Dev builds' "Preview Steam pictures": the posted picture drawn for shelves of many sizes, so
- * its framing can be judged across them without posting anything. Each size is made from a copy
- * of the shelf, its levels filled by repeating the achievements on it, so the shelf itself is
- * left alone.
- */
-
-/** The sizes previewed: achievements a level, trophy levels, recent levels. */
-const STEAM_PREVIEW_SIZES: [number, number, number][] = [3, 6, 10].flatMap((perRow) =>
-  (
-    [
-      [1, 0],
-      [1, 1],
-      [1, 3],
-      [2, 4],
-      [3, 7],
-    ] as const
-  ).map(([trophyRows, rows]): [number, number, number] => [perRow, trophyRows, rows]),
-);
-
-/** The shelf's levels as they would be with these many levels and achievements a level. */
-function levelsSized(perRow: number, trophyRows: number, rows: number): FrameLevel[] {
-  const current = levelsAtRest();
-  const slotsOf = (trophy: boolean) => current.filter((level) => level.trophy === trophy).flatMap((level) => level.slots);
-  const trophySlots = slotsOf(true);
-  const recentSlots = slotsOf(false);
-  const levels: FrameLevel[] = [];
-  for (const [trophy, count] of [[true, trophyRows], [false, rows]] as const) {
-    const own = trophy ? trophySlots : recentSlots;
-    const pool = own.length ? own : [...trophySlots, ...recentSlots];
-    let next = 0;
-    for (let r = 0; r < count; r++) {
-      const slots = pool.length
-        ? Array.from({ length: perRow }, () => pool[next++ % pool.length].cloneNode(true) as HTMLElement)
-        : [];
-      levels.push({ trophy, slots });
-    }
-  }
-  return levels;
-}
-
-listen("steam-preview-requested", async () => {
-  if (!lastShelf) return;
-  showNotice("Drawing Steam pictures…");
-  try {
-    const images = [];
-    for (const [perRow, trophyRows, rows] of STEAM_PREVIEW_SIZES) {
-      const canvas = await renderCanvas(exportFrame(levelsSized(perRow, trophyRows, rows), perRow, DEFAULT_FRAME), FRAME_SCALE);
-      images.push({ perRow, trophyRows, rows, width: canvas.width, height: canvas.height, png: await pngBase64(canvas) });
-    }
-    const folder = await invoke<string>("save_steam_previews", { images });
-    showNotice(`Saved ${images.length} pictures to ${folder}`, 8000);
-  } catch (err) {
-    console.error("cannot preview the Steam pictures:", err);
-    showNotice(String(err), 8000);
-  }
 });
 
 window.addEventListener("resize", () => requestAnimationFrame(reportHitRect));

@@ -319,13 +319,3 @@ export function exportFrame(levels: FrameLevel[], perRow: number, options: Frame
   holder.append(frame);
   return holder;
 }
-
-/** The picture posted by the menu's "Post shelf to Steam profile...": a Featured Artwork Showcase. */
-export const STEAM_FEATURED: Pick<FrameOptions, "width" | "height"> = { width: 630, height: 354 };
-
-export const DEFAULT_FRAME: FrameOptions = {
-  ...STEAM_FEATURED,
-  background: { kind: "bench" },
-  mark: true,
-  labels: true,
-};

@@ -989,29 +989,102 @@ body {
   margin: 0;
 }
 
-/* A short note above the shelf, as while posting it to Steam. */
-.shelf-notice {
-  position: absolute;
-  right: 10px;
-  max-width: var(--shelf-width);
-  padding: 8px 12px;
-  border-radius: 6px;
-  background: linear-gradient(to bottom, var(--rail-top) 0 1px, #1d2024 1px, var(--rail-face));
-  color: #eef0f2;
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.06),
-    0 10px 24px -4px rgba(0, 0, 0, 0.55);
-  pointer-events: none;
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-.shelf-notice[hidden] {
-  display: none;
-}
-
 /* What follows the cursor while dragging out: the slab alone, with room for its shadow. */
 .share-preview {
   width: max-content;
   padding: 4px 8px 12px;
+}
+
+/* The right-click wheel (radial.ts): a black rail-stock ring whose picked wedge lights in brass.
+   The overlay covers the window so the pointer stays with the wheel while it is open. */
+.radial {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  cursor: default;
+}
+
+.radial-ring {
+  position: absolute;
+  overflow: visible;
+  filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.55));
+  animation: radial-open 140ms var(--lift);
+  transform-origin: center;
+}
+
+@keyframes radial-open {
+  from {
+    opacity: 0;
+    transform: scale(0.82);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .radial-ring {
+    animation: none;
+  }
+}
+
+.radial-face {
+  fill: var(--rail-face);
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 1;
+  transition: fill 90ms ease-out;
+}
+
+.radial-icon {
+  fill: none;
+  stroke: #eef0f2;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.radial-label {
+  fill: #c9ccd1;
+  font-family: var(--grade-face);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+
+.radial-wedge.active .radial-face {
+  fill: var(--brass-light);
+  stroke: var(--brass-dark);
+}
+
+.radial-wedge.active .radial-icon {
+  stroke: var(--ink);
+}
+
+.radial-wedge.active .radial-label {
+  fill: var(--ink);
+}
+
+.radial-wedge.danger.active .radial-face {
+  fill: #e0705f;
+  stroke: #8f3226;
+}
+
+.radial-wedge.disabled {
+  opacity: 0.35;
+}
+
+.radial-hub {
+  fill: var(--rail-base);
+  stroke: var(--rail-top);
+  stroke-width: 1.5;
+}
+
+.radial-needle {
+  fill: var(--brass-light);
+  opacity: 0;
+  transition: opacity 90ms ease-out;
+}
+
+.radial-needle.shown {
+  opacity: 1;
 }

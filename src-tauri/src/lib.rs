@@ -34,8 +34,10 @@ use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{
     AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 use achievement::{game_key, Achievement, Source};
 use ea::EaPaths;
@@ -722,27 +724,40 @@ async fn open_trophy_picker(app: AppHandle) -> Result<(), String> {
     open_picker(&app).map_err(|e| e.to_string())
 }
 
-/// Shows the tray menu at the pointer, in place of the webview's own right-click menu. Over a
-/// trophy, the menu starts with an item that removes it.
+/// Takes one trophy off the shelf, from the shelf's right-click wheel.
 #[tauri::command]
-fn show_shelf_menu(window: tauri::Window, tray: State<'_, TrayItems>, trophy: Option<TrophyKey>) -> Result<(), String> {
-    let menu = if trophy.is_some() { &tray.trophy_menu } else { &tray.menu };
-    *tray.menu_trophy.lock().unwrap() = trophy;
-    window.popup_menu(menu).map_err(|e| e.to_string())
+fn remove_trophy(app: AppHandle, state: State<'_, AppState>, key: TrophyKey) {
+    {
+        let mut settings = state.settings.lock().unwrap();
+        settings.remove_trophy(&key);
+        settings.save(&state.settings_path);
+    }
+    let _ = app.emit(watch::UPDATED_EVENT, ());
 }
 
-/// Asks the shelf for a picture of itself to post to Steam (`post_shelf_to_steam`).
-const STEAM_POST_EVENT: &str = "steam-post-requested";
+/// What the shelf's right-click wheel can do, besides removing a trophy.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ShelfAction {
+    Refresh,
+    ChooseTrophies,
+    Export,
+    Settings,
+    Quit,
+}
 
-/// Posts `png` (base64), the shelf's picture of itself, to the user's Steam profile as artwork,
-/// replacing the pictures posted before, then opens Steam's showcase settings. Returns the
-/// artwork's page.
+/// Runs a choice from the shelf's right-click wheel. Async because building a webview inside a
+/// synchronous command deadlocks WebView2 on Windows (see `open_trophy_picker`).
 #[tauri::command]
-async fn post_shelf_to_steam(app: AppHandle, state: State<'_, AppState>, png: String) -> Result<String, String> {
-    let png = decode_base64(&png)?;
-    let pictures = vec![steam::community::Artwork { png, title: None }];
-    let urls = steam::community::post(&app, &state.data_dir, pictures, |_, _| {}).await?;
-    Ok(urls.into_iter().next().unwrap_or_default())
+async fn shelf_action(app: AppHandle, action: ShelfAction) -> Result<(), String> {
+    match action {
+        ShelfAction::Refresh => refresh_now(&app),
+        ShelfAction::ChooseTrophies => open_picker(&app).map_err(|e| e.to_string())?,
+        ShelfAction::Export => open_exporter(&app).map_err(|e| e.to_string())?,
+        ShelfAction::Settings => open_settings(&app).map_err(|e| e.to_string())?,
+        ShelfAction::Quit => app.exit(0),
+    }
+    Ok(())
 }
 
 fn decode_base64(text: &str) -> Result<Vec<u8>, String> {
@@ -937,53 +952,6 @@ async fn get_backdrop(state: State<'_, AppState>, name: String) -> Result<Option
         .await
         .map_err(|e| e.to_string())?;
     Ok(bytes.map(|bytes| icons::data_url(&bytes)))
-}
-
-/// One picture drawn by the shelf's "Preview Steam pictures" (dev builds only).
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SteamPreview {
-    per_row: u32,
-    trophy_rows: u32,
-    rows: u32,
-    width: u32,
-    height: u32,
-    /// PNG, base64.
-    png: String,
-}
-
-/// Saves the pictures from "Preview Steam pictures" in a folder, with a page showing each at the
-/// widths Steam shows artwork at, and opens the page. Returns the folder.
-#[tauri::command]
-fn save_steam_previews(images: Vec<SteamPreview>) -> Result<String, String> {
-    use base64::Engine;
-    let dir = std::env::temp_dir().join("achievement-shelf-steam-preview");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let mut figures = String::new();
-    for image in &images {
-        let levels = image.trophy_rows + image.rows;
-        let name = format!("{:02}-per-row_{}-trophy_{}-recent.png", image.per_row, image.trophy_rows, image.rows);
-        let png = base64::engine::general_purpose::STANDARD.decode(&image.png).map_err(|e| e.to_string())?;
-        std::fs::write(dir.join(&name), png).map_err(|e| e.to_string())?;
-        figures.push_str(&format!(
-            "<section><h2>{} per row · {levels} levels ({} trophy, {} recent) · {}×{} px</h2>             <div class=\"pair\"><figure><figcaption>Featured Artwork Showcase · 630 px</figcaption>             <img src=\"{name}\" width=\"630\"></figure>             <figure><figcaption>Artwork Showcase · 506 px</figcaption><img src=\"{name}\" width=\"506\"></figure></div></section>",
-            image.per_row, image.trophy_rows, image.rows, image.width, image.height
-        ));
-    }
-    // Steam profile colours, so the frame is judged against what surrounds it there.
-    let page = format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>Steam pictures</title><style>\
-         body{{margin:0;padding:24px;background:#1b2838;color:#c7d5e0;font:13px 'Segoe UI',sans-serif}}\
-         section{{margin:0 0 32px}}h2{{font-size:14px;font-weight:600;color:#fff;margin:0 0 8px}}\
-         .pair{{display:flex;gap:24px;align-items:flex-start}}figure{{margin:0;padding:10px;background:rgba(0,0,0,.3)}}\
-         figcaption{{margin:0 0 6px;color:#8f98a0}}img{{display:block;height:auto}}</style>{figures}"
-    );
-    let index = dir.join("index.html");
-    std::fs::write(&index, page).map_err(|e| e.to_string())?;
-    // Opened by the shell, so it goes to the default browser.
-    let _ = std::process::Command::new("explorer").arg(&index).spawn();
-    Ok(dir.display().to_string())
 }
 
 #[tauri::command]
@@ -1331,18 +1299,32 @@ fn spawn_hit_test(window: WebviewWindow, hit_rect: Arc<Mutex<Option<HitRect>>>) 
     });
 }
 
-/// Opens a secondary window, or brings it forward if it is already open.
+/// What `tauri-plugin-window-state` remembers of the secondary windows between openings.
+fn window_state_flags() -> StateFlags {
+    StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED
+}
+
+/// Opens a secondary window, or brings it forward if it is already open. The window-state
+/// plugin puts it back at the size and place it had when last closed.
 fn open_window(app: &AppHandle, label: &str, page: &str, title: &str, size: (f64, f64), min: (f64, f64)) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(label) {
         window.unminimize()?;
         return window.set_focus();
     }
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
+    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
         .title(title)
         .inner_size(size.0, size.1)
         .min_inner_size(min.0, min.1)
         .center()
         .build()?;
+    // The plugin writes to disk only when the app exits, which a tray app may not do cleanly
+    // (shutdown, quiet update installs), so each close saves too.
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::Destroyed = event {
+            let _ = handle.save_window_state(window_state_flags());
+        }
+    });
     Ok(())
 }
 
@@ -1358,14 +1340,8 @@ fn open_settings(app: &AppHandle) -> tauri::Result<()> {
     open_window(app, SETTINGS_LABEL, "settings.html", "Achievement Shelf settings", (420.0, 860.0), (380.0, 560.0))
 }
 
-/// The tray menu, which the shelf also shows on right-click, and its check items that mirror
-/// settings the settings window can also change.
+/// The tray menu's check items, which mirror settings the settings window can also change.
 struct TrayItems {
-    menu: Menu<tauri::Wry>,
-    /// The menu a trophy's right-click shows: the tray menu under an item that removes it.
-    trophy_menu: Menu<tauri::Wry>,
-    /// The trophy `trophy_menu` was last shown for.
-    menu_trophy: Mutex<Option<TrophyKey>>,
     on_top: CheckMenuItem<tauri::Wry>,
     autostart: CheckMenuItem<tauri::Wry>,
 }
@@ -1814,24 +1790,25 @@ fn set_start_with_windows(app: AppHandle, value: bool) -> Result<SettingsView, S
     Ok(settings_view(&app))
 }
 
+/// Re-reads every launcher, from the tray menu or the shelf's right-click wheel.
+fn refresh_now(app: &AppHandle) {
+    icons::forget_misses();
+    let state = app.state::<AppState>();
+    state.retro.sync_now();
+    state.xbox.sync_now();
+    state.epic.sync_now();
+    state.psn.sync_now();
+    state.rockstar.sync_now();
+    let _ = app.emit(watch::UPDATED_EVENT, ());
+}
+
 fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
-        "refresh" => {
-            icons::forget_misses();
-            app.state::<AppState>().retro.sync_now();
-            app.state::<AppState>().xbox.sync_now();
-            app.state::<AppState>().epic.sync_now();
-            app.state::<AppState>().psn.sync_now();
-            app.state::<AppState>().rockstar.sync_now();
-            let _ = app.emit(watch::UPDATED_EVENT, ());
-        }
+        "refresh" => refresh_now(app),
         "choose_trophies" => {
             if let Err(e) = open_picker(app) {
                 eprintln!("achievement-shelf: could not open the trophy picker: {e}");
             }
-        }
-        "post_to_steam" => {
-            let _ = app.emit_to("main", STEAM_POST_EVENT, ());
         }
         "export" => {
             if let Err(e) = open_exporter(app) {
@@ -1852,22 +1829,7 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
                 eprintln!("achievement-shelf: {e}");
             }
         }
-        "remove_trophy" => {
-            let Some(key) = app.try_state::<TrayItems>().and_then(|tray| tray.menu_trophy.lock().unwrap().take()) else {
-                return;
-            };
-            let state = app.state::<AppState>();
-            {
-                let mut settings = state.settings.lock().unwrap();
-                settings.remove_trophy(&key);
-                settings.save(&state.settings_path);
-            }
-            let _ = app.emit(watch::UPDATED_EVENT, ());
-        }
         "preview_update" => preview_update_window(app.clone()),
-        "preview_steam" => {
-            let _ = app.emit_to("main", "steam-preview-requested", ());
-        }
         "quit" => app.exit(0),
         _ => {}
     }
@@ -1877,52 +1839,40 @@ fn build_tray(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
     let refresh = MenuItem::with_id(app, "refresh", "Refresh", true, None::<&str>)?;
     let choose_trophies = MenuItem::with_id(app, "choose_trophies", "Choose trophies...", true, None::<&str>)?;
     let export = MenuItem::with_id(app, "export", "Export shelf pictures...", true, None::<&str>)?;
-    let post_to_steam = MenuItem::with_id(app, "post_to_steam", "Post shelf to Steam profile...", true, None::<&str>)?;
     let open_settings = MenuItem::with_id(app, "settings", "Settings...", true, None::<&str>)?;
     let on_top = CheckMenuItem::with_id(app, "on_top", "Keep above other windows", true, settings.on_top, None::<&str>)?;
     let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
     let autostart = CheckMenuItem::with_id(app, "autostart", "Start with Windows", true, autostart_enabled, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     // Dev builds never check for updates, so this is the way to see the update window.
-    let preview = if cfg!(debug_assertions) {
-        Some((
-            MenuItem::with_id(app, "preview_update", "Preview update window", true, None::<&str>)?,
-            MenuItem::with_id(app, "preview_steam", "Preview Steam pictures", true, None::<&str>)?,
-        ))
+    let preview_update = if cfg!(debug_assertions) {
+        Some(MenuItem::with_id(app, "preview_update", "Preview update window", true, None::<&str>)?)
     } else {
         None
     };
-    // The tray's items, after any the menu puts before them. Shared by both menus, so the check
-    // items stay in step.
-    let tray_items = |menu: &Menu<tauri::Wry>| -> tauri::Result<()> {
-        menu.append_items(&[
+    let menu = Menu::with_items(
+        app,
+        &[
             &refresh,
             &PredefinedMenuItem::separator(app)?,
             &choose_trophies,
             &export,
-            &post_to_steam,
             &open_settings,
             &on_top,
             &autostart,
             &PredefinedMenuItem::separator(app)?,
-        ])?;
-        if let Some((update, steam)) = &preview {
-            menu.append_items(&[update, steam, &PredefinedMenuItem::separator(app)?])?;
-        }
-        menu.append(&quit)
-    };
-    let menu = Menu::new(app)?;
-    tray_items(&menu)?;
-    let remove_trophy = MenuItem::with_id(app, "remove_trophy", "Remove from trophies", true, None::<&str>)?;
-    let trophy_menu = Menu::with_items(app, &[&remove_trophy, &PredefinedMenuItem::separator(app)?])?;
-    tray_items(&trophy_menu)?;
+        ],
+    )?;
+    if let Some(update) = &preview_update {
+        menu.append_items(&[update, &PredefinedMenuItem::separator(app)?])?;
+    }
+    menu.append(&quit)?;
 
-    // The shelf's right-click shows these same menus, and their events reach the same handler.
     let mut tray = TrayIconBuilder::with_id("main").tooltip("Achievement Shelf").menu(&menu);
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
-    app.manage(TrayItems { menu, trophy_menu, menu_trophy: Mutex::new(None), on_top, autostart });
+    app.manage(TrayItems { on_top, autostart });
     tray.on_menu_event(on_menu_event).build(app)?;
     Ok(())
 }
@@ -2209,6 +2159,14 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
+        // The shelf places itself from the settings and the update window centres on the shelf,
+        // so only the secondary windows keep their size and place.
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(window_state_flags())
+                .with_denylist(&["main", UPDATE_LABEL])
+                .build(),
+        )
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?;
             let data_dir = app.path().app_data_dir()?;
@@ -2309,9 +2267,9 @@ pub fn run() {
             show_hidden_game,
             lock_hidden_games,
             open_trophy_picker,
-            show_shelf_menu,
+            remove_trophy,
+            shelf_action,
             set_hit_rect,
-            post_shelf_to_steam,
             post_images_to_steam,
             save_export_images,
             list_game_shelves,
@@ -2322,7 +2280,6 @@ pub fn run() {
             get_store_image,
             save_backdrop,
             get_backdrop,
-            save_steam_previews,
             prepare_share,
             forget_shares,
             share_drag,

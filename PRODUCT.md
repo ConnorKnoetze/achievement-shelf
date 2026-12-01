@@ -20,7 +20,7 @@ It reads the user's local Steam, GOG Galaxy, Ubisoft Connect and EA app achievem
 ## Operating Context
 - Always visible over the user's own wallpaper, which can be anything, light or dark.
 - The window is transparent and frameless, and is anchored to the bottom-right of the work area. Clicks outside the shelf pass through to the desktop.
-- It's set up from the tray menu: an achievement picker for the trophy shelf, and a settings window for the number of levels and on-top/on-bottom.
+- It's set up from the tray menu or the shelf's right-click wheel: an achievement picker for the trophy shelf, and a settings window for the number of levels and on-top/on-bottom.
 - Hovering an achievement shows a tooltip with the game banner, game name, title, description, unlock date and rarity.
 
 ## Capabilities and Constraints

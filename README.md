@@ -13,7 +13,6 @@ For the PC launchers it reads the achievement data they already store on your PC
 - **Details on hover:** the game's banner, name, achievement description, unlock date and rarity, plus your play time for Steam, GOG, Xbox, Epic, RetroAchievements, PlayStation (PS4 and PS5), RPCS3 and shadPS4 games.
 - **Steam, GOG, Ubisoft, EA, RetroAchievements and Xbox together** on one shelf.
 - **One game across platforms:** a game you own on more than one platform is listed once in the trophy picker, with each achievement tagged with its platform. Games are matched by name.
-- **Post to your Steam profile:** put a picture of your shelf, framed to fit, in your profile's Featured Artwork Showcase.
 - **Export pictures:** make a set of pictures of your shelves, choosing each one's size (Steam showcases, square, wide, banner or your own), which levels go in, the layout, background, title and mark. Post the set to Steam, save it as PNGs, or copy one to paste anywhere.
 - **Game shelves:** pick achievements from one game and arrange them on their own rails, in front of the game's store art or a picture of your own. They're saved, so you can export them again whenever you like.
 - **Stays out of the way:** clicks outside the shelf go straight through to your desktop. It can sit behind your windows or stay on top.
@@ -24,11 +23,10 @@ For the PC launchers it reads the achievement data they already store on your PC
 1. Download `Achievement.Shelf_<version>_x64-setup.exe` from the [latest release](https://github.com/ConnorKnoetze/achievement-shelf/releases/latest).
 2. Run it. Windows may show a SmartScreen warning because the installer isn't code-signed. Click **More info**, then **Run anyway**.
 
-The shelf appears in the bottom-right corner of your screen. Everything else is in the tray icon's menu, which also opens when you right-click the shelf:
+The shelf appears in the bottom-right corner of your screen. Hold the right mouse button on the shelf and pull toward an action to pick it, or right-click and then click one: **Refresh**, **Choose trophies**, **Export**, **Settings** and **Quit**, plus **Remove** when you start over a trophy. The tray icon's menu has:
 
 - **Choose trophies...** to pick the trophy shelf
 - **Export shelf pictures...** to make pictures of your shelves and game shelves, and post, save or copy them
-- **Post shelf to Steam profile...** to upload a picture of the shelf as Steam artwork in one click
 - **Settings...** for the number of shelf levels, which display it's on, its size, and signing in to RetroAchievements or Xbox
 - **Keep above other windows** and **Start with Windows**
 - **Refresh** and **Quit**

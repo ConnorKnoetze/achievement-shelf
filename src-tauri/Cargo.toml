@@ -27,6 +27,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 roxmltree = "0.20"
 tauri-plugin-dialog = "2"
+tauri-plugin-window-state = "2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
