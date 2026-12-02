@@ -50,7 +50,9 @@ Rockstar Games achievements (experimental) come from Social Club, because the Ro
 
 Posting the shelf to Steam (experimental) uploads a picture of it as public artwork through Steam Community's own artwork upload page, in a window of the app with its own cookies; you sign in there the first time. Afterwards that window opens your profile's showcase settings, where you choose the Featured Artwork Showcase and the new picture yourself. The picture is always the same size, framed for that showcase (630×354 px as Steam shows it, drawn at twice that so it stays sharp); a shelf that doesn't fit that shape has its levels rearranged in the picture, side by side or on shorter rails, so its achievements are drawn as large as they can be. The exporter can post several pictures at once, each titled with its name. Each new post replaces the last: once every picture in it is up, the shelf pictures Achievement Shelf posted before are deleted, and nothing else in your artwork is touched. Achievement Shelf never changes your profile itself. Steam has no supported way to do this for other apps, so it could stop working at any time.
 
-RPCS3, shadPS4 and Xenia save no rarity, so for games played in them it's looked up on [Exophase](https://www.exophase.com) (the share of its tracked players with each trophy) and cached for a week. When you're signed in to PlayStation and the same game is on your account, Sony's own percentage is used if it's lower.
+Bloodborne trophies earned in the [Bloodborne Windows port](https://github.com/Supermedo/bloodborne_pc) come from its `user	rophies.log`, with the names and icons the port writes on each start (from your own copy of the game). Like the emulators, the port is found once Windows has recorded it being run, or when it runs while Achievement Shelf is open.
+
+RPCS3, shadPS4, Xenia and the Bloodborne port save no rarity, so for games played in them it's looked up on [Exophase](https://www.exophase.com) (the share of its tracked players with each trophy) and cached for a week. When you're signed in to PlayStation and the same game is on your account, Sony's own percentage is used if it's lower.
 
 ## Development
 

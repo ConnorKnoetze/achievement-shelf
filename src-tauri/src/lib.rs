@@ -399,7 +399,7 @@ fn fallback_name(source: Source, game_id: &str) -> String {
         Source::Xbox => format!("Xbox game {game_id}"),
         Source::Epic => "Epic game".to_string(),
         Source::Psn => format!("PlayStation game {game_id}"),
-        Source::Rpcs3 | Source::Shadps4 => format!("PlayStation game {game_id}"),
+        Source::Rpcs3 | Source::Shadps4 | Source::Bbport => format!("PlayStation game {game_id}"),
         Source::Xenia => format!("Xbox 360 game {game_id}"),
         Source::Rockstar => format!("Rockstar game {game_id}"),
     }

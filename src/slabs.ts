@@ -18,6 +18,7 @@ export type Source =
   | "rpcs3"
   | "shadps4"
   | "xenia"
+  | "bbport"
   | "rockstar";
 
 export interface ShelfItem {

@@ -40,7 +40,7 @@ struct Award {
 fn platform(source: Source) -> Option<(&'static str, &'static str)> {
     match source {
         Source::Rpcs3 => Some(("psn", "ps3")),
-        Source::Shadps4 => Some(("psn", "ps4")),
+        Source::Shadps4 | Source::Bbport => Some(("psn", "ps4")),
         Source::Xenia => Some(("xbox", "xbox-360")),
         _ => None,
     }

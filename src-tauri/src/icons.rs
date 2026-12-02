@@ -120,7 +120,7 @@ fn locate(cache_dir: &Path, source: Source, game_id: &str, icon: &str) -> Option
         Source::Rockstar => rockstar::is_image_url(icon).then(|| hashed_image(&icons, "rockstar", icon)),
         // Read from the game's archive or the emulator's saves instead; see `ubisoft_icon` and
         // `emulator_image`.
-        Source::Ubisoft | Source::Rpcs3 | Source::Shadps4 | Source::Xenia => None,
+        Source::Ubisoft | Source::Rpcs3 | Source::Shadps4 | Source::Xenia | Source::Bbport => None,
     }
 }
 
@@ -241,7 +241,7 @@ fn locate_banner(cache_dir: &Path, source: Source, game_id: &str, cover: Option<
             (path, sized.into_iter().chain(original).collect())
         }),
         Source::Psn => cover.filter(|c| psn::is_image_url(c)).map(|c| hashed_image(&banners, "psn", c)),
-        Source::Ea | Source::Rpcs3 | Source::Shadps4 | Source::Xenia => None,
+        Source::Ea | Source::Rpcs3 | Source::Shadps4 | Source::Xenia | Source::Bbport => None,
     }
 }
 

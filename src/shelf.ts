@@ -55,6 +55,7 @@ const SOURCE_LABELS: Record<ShelfItem["source"], string> = {
   rpcs3: "RPCS3",
   shadps4: "shadPS4",
   xenia: "Xenia",
+  bbport: "Bloodborne port",
   rockstar: "Rockstar",
 };
 

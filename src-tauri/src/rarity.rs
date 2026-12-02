@@ -117,7 +117,7 @@ impl RarityCache {
         names: &HashMap<String, String>,
         trophy_lists: &HashMap<String, Vec<(String, String)>>,
     ) {
-        let is_emulator = |a: &Achievement| matches!(a.source, Source::Rpcs3 | Source::Shadps4 | Source::Xenia);
+        let is_emulator = |a: &Achievement| matches!(a.source, Source::Rpcs3 | Source::Shadps4 | Source::Xenia | Source::Bbport);
         let checked_at = now();
         let stale: Vec<_> = {
             let entries = self.emulator_entries.lock().unwrap();
