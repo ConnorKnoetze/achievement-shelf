@@ -737,6 +737,9 @@ body {
 .platform-xenia {
   --platform: #b5dc5a;
 }
+.platform-bbport {
+  --platform: #c9a0dc;
+}
 .platform-rockstar {
   --platform: #f58fc8;
 }

@@ -22,6 +22,7 @@ pub enum Source {
     Rpcs3,
     Shadps4,
     Xenia,
+    Bbport,
     Rockstar,
 }
 
@@ -39,6 +40,7 @@ impl fmt::Display for Source {
             Source::Rpcs3 => "rpcs3",
             Source::Shadps4 => "shadps4",
             Source::Xenia => "xenia",
+            Source::Bbport => "bbport",
             Source::Rockstar => "rockstar",
         })
     }
@@ -55,7 +57,7 @@ pub struct Achievement {
     pub source: Source,
     /// Steam app ID, GOG release key such as `gog_1423049311`, Ubisoft product ID, EA master
     /// title ID, RetroAchievements game ID, Xbox title ID, Epic namespace, PlayStation or emulator
-    /// trophy set ID such as `NPWR20188_00`, Xbox 360 title ID such as `4D5307E6` (Xenia), or
+    /// trophy set ID such as `NPWR20188_00`, Xbox 360 title ID such as `4D5307E6` (Xenia), `bloodborne` (the Bloodborne port), or
     /// Rockstar Social Club title such as `rdr2`.
     pub game_id: String,
     pub api_name: String,

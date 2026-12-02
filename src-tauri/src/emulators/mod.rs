@@ -1,13 +1,14 @@
-//! Emulators: trophies and achievements that RPCS3 (PS3), shadPS4 (PS4) and Xenia Canary
-//! (Xbox 360) save on this PC.
+//! Emulators: trophies and achievements that RPCS3 (PS3), shadPS4 (PS4), Xenia Canary (Xbox 360)
+//! and the Bloodborne Windows port save on this PC.
 //!
-//! All three are portable: they keep their saves next to their own program, wherever it was
+//! All four are portable: they keep their saves next to their own program, wherever it was
 //! unpacked. So each is looked for in its default places, in the folders Windows recorded its
 //! program being run from, and in the folder its program runs from whenever it is running;
 //! folders found running are remembered in `emulators.json`.
 //! While an emulator runs, its save files are checked every few seconds for new unlocks
 //! ([`spawn`]).
 
+mod bbport;
 mod rpcs3;
 mod shadps4;
 mod xenia;
@@ -33,9 +34,10 @@ pub enum Emulator {
     Rpcs3,
     Shadps4,
     Xenia,
+    Bbport,
 }
 
-const EMULATORS: [Emulator; 3] = [Emulator::Rpcs3, Emulator::Shadps4, Emulator::Xenia];
+const EMULATORS: [Emulator; 4] = [Emulator::Rpcs3, Emulator::Shadps4, Emulator::Xenia, Emulator::Bbport];
 
 impl Emulator {
     pub fn source(self) -> Source {
@@ -43,6 +45,7 @@ impl Emulator {
             Emulator::Rpcs3 => Source::Rpcs3,
             Emulator::Shadps4 => Source::Shadps4,
             Emulator::Xenia => Source::Xenia,
+            Emulator::Bbport => Source::Bbport,
         }
     }
 
@@ -56,6 +59,7 @@ impl Emulator {
             Emulator::Rpcs3 => &["rpcs3.exe"],
             Emulator::Shadps4 => &["shadps4.exe"],
             Emulator::Xenia => &["xenia_canary.exe", "xenia.exe"],
+            Emulator::Bbport => &["bloodborne.exe", "play bloodborne.exe", "bb-probe.exe"],
         }
     }
 
@@ -65,6 +69,7 @@ impl Emulator {
             Emulator::Rpcs3 => rpcs3::data_root(program_dir),
             Emulator::Shadps4 => Some(program_dir.join("user")),
             Emulator::Xenia => Some(program_dir.join("content")),
+            Emulator::Bbport => bbport::data_root(program_dir),
         }
     }
 
@@ -75,6 +80,8 @@ impl Emulator {
             Emulator::Rpcs3 => env("RPCS3_CONFIG_DIR").and_then(|dir| rpcs3::data_root(&dir)).into_iter().collect(),
             Emulator::Shadps4 => env("APPDATA").map(|dir| dir.join("shadPS4")).into_iter().collect(),
             Emulator::Xenia => env("USERPROFILE").map(|dir| dir.join("Documents").join("Xenia").join("content")).into_iter().collect(),
+            // Only ever unpacked somewhere of the player's choosing.
+            Emulator::Bbport => Vec::new(),
         }
     }
 
@@ -84,6 +91,7 @@ impl Emulator {
             Emulator::Rpcs3 => root.join("home").is_dir(),
             Emulator::Shadps4 => root.join("home").is_dir() || root.join("trophy").is_dir(),
             Emulator::Xenia => root.is_dir(),
+            Emulator::Bbport => bbport::has_saves(root),
         }
     }
 
@@ -92,6 +100,7 @@ impl Emulator {
             Emulator::Rpcs3 => rpcs3::games(root),
             Emulator::Shadps4 => shadps4::games(root),
             Emulator::Xenia => xenia::games(root),
+            Emulator::Bbport => bbport::games(root),
         }
     }
 
@@ -101,6 +110,7 @@ impl Emulator {
             Emulator::Rpcs3 => rpcs3::save_files(root),
             Emulator::Shadps4 => shadps4::save_files(root),
             Emulator::Xenia => xenia::save_files(root),
+            Emulator::Bbport => bbport::save_files(root),
         }
     }
 
@@ -109,6 +119,7 @@ impl Emulator {
             Emulator::Rpcs3 => rpcs3::image(root, game_id, name),
             Emulator::Shadps4 => shadps4::image(root, game_id, name),
             Emulator::Xenia => xenia::image(root, game_id, name),
+            Emulator::Bbport => bbport::image(root, game_id, name),
         }
     }
 }

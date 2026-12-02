@@ -5,7 +5,7 @@ import { formatDuration, formatPlaytime } from "./playtime";
 import { gradeLabel, platinumLabel, rarityTier } from "./rarity";
 import { slidingSeg } from "./seg";
 
-type Source = "steam" | "gog" | "ubisoft" | "ea" | "retro" | "xbox" | "epic" | "psn" | "rpcs3" | "shadps4" | "xenia" | "rockstar";
+type Source = "steam" | "gog" | "ubisoft" | "ea" | "retro" | "xbox" | "epic" | "psn" | "rpcs3" | "shadps4" | "xenia" | "bbport" | "rockstar";
 type Launcher = Source | "all";
 type View = "games" | "achievements";
 type Sort = "newest" | "rarest" | "platinum";
@@ -103,6 +103,7 @@ const LAUNCHERS: { value: Launcher; label: string; missing?: string; optional?: 
   { value: "rpcs3", label: "RPCS3", missing: "Run RPCS3 once while Achievement Shelf is open so it can find its trophies.", optional: true },
   { value: "shadps4", label: "shadPS4", missing: "Run shadPS4 once while Achievement Shelf is open so it can find its trophies.", optional: true },
   { value: "xenia", label: "Xenia", missing: "Run Xenia once while Achievement Shelf is open so it can find its achievements.", optional: true },
+  { value: "bbport", label: "Bloodborne port", missing: "Run the Bloodborne port once while Achievement Shelf is open so it can find its trophies.", optional: true },
 ];
 
 function sourceLabel(source: Source): string {
