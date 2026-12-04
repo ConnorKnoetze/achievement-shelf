@@ -21,6 +21,12 @@ const TROPHIES_CHANGED: &str = "The trophy shelf changed; try again.";
 /// as a share of its display (see `default_scale` in lib.rs).
 pub const MIN_SCALE: f64 = 0.5;
 pub const MAX_SCALE: f64 = 3.0;
+/// Zoom of the app's windows (all but the shelf, which has its own scale): 1 is their normal size.
+pub const DEFAULT_UI_SCALE: f64 = 1.0;
+pub const MIN_UI_SCALE: f64 = 0.75;
+pub const MAX_UI_SCALE: f64 = 1.5;
+/// How far one press of Ctrl + or Ctrl − changes the UI scale.
+pub const UI_SCALE_STEP: f64 = 0.05;
 
 /// Identifies one achievement across games and launchers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +90,8 @@ pub struct Settings {
     /// size: the shelf is then sized for its display.
     pub scale: Option<f64>,
     pub theme: Theme,
+    /// Zoom of the app's windows, from [`MIN_UI_SCALE`] to [`MAX_UI_SCALE`].
+    pub ui_scale: f64,
     /// Achievements the user chose for the trophy shelf: one list per trophy level, top first,
     /// each in display order. A level holds up to `per_row`; it need not be full, and the levels
     /// below it can still hold trophies. Levels past `trophy_rows` and trophies past `per_row`
@@ -107,6 +115,7 @@ impl Default for Settings {
             display: None,
             scale: None,
             theme: Theme::default(),
+            ui_scale: DEFAULT_UI_SCALE,
             trophy_levels: Vec::new(),
             hidden_games: Vec::new(),
             trophies: Vec::new(),
@@ -124,6 +133,7 @@ impl Settings {
         if let Some(scale) = settings.scale {
             settings.set_scale(scale);
         }
+        settings.set_ui_scale(settings.ui_scale);
         let legacy = std::mem::take(&mut settings.trophies);
         if settings.trophy_levels.is_empty() {
             settings.trophy_levels = legacy.chunks(settings.per_row).map(<[_]>::to_vec).collect();
@@ -167,6 +177,16 @@ impl Settings {
     /// Sets the shelf scale, kept within the limits (a bad value gives the default, sized for the display).
     pub fn set_scale(&mut self, scale: f64) {
         self.scale = scale.is_finite().then(|| scale.clamp(MIN_SCALE, MAX_SCALE));
+    }
+
+    /// Sets the zoom of the app's windows, kept within the limits and to whole percents, so
+    /// steps from the keyboard land on the slider's values. A bad value gives the default.
+    pub fn set_ui_scale(&mut self, scale: f64) {
+        self.ui_scale = if scale.is_finite() {
+            ((scale * 100.0).round() / 100.0).clamp(MIN_UI_SCALE, MAX_UI_SCALE)
+        } else {
+            DEFAULT_UI_SCALE
+        };
     }
 
     /// Rows the window must fit: recent and trophy rows.
@@ -214,10 +234,6 @@ impl Settings {
         }
     }
 
-    pub fn clear_trophies(&mut self) {
-        self.trophy_levels.clear();
-    }
-
     /// Rearranges the trophies on the levels shown. `levels` lists, top first, the trophies the
     /// shelf or picker shows on each level; every one must be saved on a level shown, and each
     /// appears once. Saved trophies left out (missing from disk, or past `per_row`) stay on their
@@ -259,38 +275,16 @@ impl Settings {
     /// Adds (`delta` = 1) or removes (`delta` = -1) an achievement from every row, within the
     /// limits. Trophies past the new capacity are kept, as with removing a row. Returns whether
     /// anything changed.
-    pub fn change_per_row(&mut self, delta: isize) -> bool {
-        let per_row = self.per_row.saturating_add_signed(delta).clamp(MIN_PER_ROW, MAX_PER_ROW);
-        let changed = per_row != self.per_row;
+    /// Sets the trophy and recent levels and the achievements on each, kept within the limits:
+    /// at least one trophy level, at most [`MAX_LEVELS`] in all (trophy levels win), and
+    /// [`MIN_PER_ROW`] to [`MAX_PER_ROW`] on each. Returns whether anything changed.
+    pub fn set_levels(&mut self, trophy_rows: usize, rows: usize, per_row: usize) -> bool {
+        let before = (self.trophy_rows, self.rows, self.per_row);
+        self.trophy_rows = trophy_rows;
+        self.rows = rows;
         self.per_row = per_row;
-        changed
-    }
-
-    pub fn can_add_row(&self) -> bool {
-        self.total_rows() < MAX_LEVELS
-    }
-
-    pub fn can_remove_recent_row(&self) -> bool {
-        self.rows > 0
-    }
-
-    pub fn can_remove_trophy_row(&self) -> bool {
-        self.trophy_rows > MIN_TROPHY_ROWS
-    }
-
-    /// Adds (`delta` = 1) or removes (`delta` = -1) a recent or trophy row, within the limits.
-    /// Returns whether anything changed.
-    pub fn change_rows(&mut self, trophy: bool, delta: isize) -> bool {
-        let allowed = match (trophy, delta > 0) {
-            (_, true) => self.can_add_row(),
-            (false, false) => self.can_remove_recent_row(),
-            (true, false) => self.can_remove_trophy_row(),
-        };
-        if allowed {
-            let rows = if trophy { &mut self.trophy_rows } else { &mut self.rows };
-            *rows = rows.saturating_add_signed(delta);
-        }
-        allowed
+        self.clamp_rows();
+        before != (self.trophy_rows, self.rows, self.per_row)
     }
 
     pub fn save(&self, path: &Path) {
@@ -348,30 +342,29 @@ mod tests {
     }
 
     #[test]
-    fn per_row_changes_within_the_limits() {
+    fn per_row_is_set_within_the_limits() {
         let mut settings = Settings { trophy_rows: 2, ..Settings::default() };
-        assert!(settings.change_per_row(1));
+        assert!(settings.set_levels(2, settings.rows, DEFAULT_PER_ROW + 1));
         assert_eq!(settings.per_row, DEFAULT_PER_ROW + 1);
-        while settings.change_per_row(1) {}
+        settings.set_levels(2, settings.rows, MAX_PER_ROW + 5);
         assert_eq!(settings.per_row, MAX_PER_ROW);
-        while settings.change_per_row(-1) {}
+        settings.set_levels(2, settings.rows, 0);
         assert_eq!(settings.per_row, MIN_PER_ROW);
         assert_eq!(settings.recent_capacity(), MIN_PER_ROW);
     }
 
     #[test]
-    fn rows_change_within_the_limits() {
+    fn levels_are_set_within_the_limits() {
         let mut settings = Settings { rows: 0, ..Settings::default() };
-        assert!(!settings.change_rows(false, -1), "recent rows stop at none");
-        assert!(!settings.change_rows(true, -1), "trophy rows stop at one");
+        assert!(!settings.set_levels(0, 0, DEFAULT_PER_ROW), "trophy rows stop at one");
+        assert_eq!((settings.rows, settings.trophy_rows), (0, MIN_TROPHY_ROWS));
 
-        while settings.change_rows(true, 1) {}
-        assert_eq!((settings.rows, settings.trophy_rows), (0, MAX_LEVELS));
-        assert!(!settings.change_rows(false, 1), "levels stop at the maximum");
+        assert!(settings.set_levels(MAX_LEVELS, 3, DEFAULT_PER_ROW));
+        assert_eq!((settings.rows, settings.trophy_rows), (0, MAX_LEVELS), "trophy levels win the room");
 
-        assert!(settings.change_rows(true, -1));
-        assert!(settings.change_rows(false, 1));
+        assert!(settings.set_levels(MAX_LEVELS - 1, 1, DEFAULT_PER_ROW));
         assert_eq!((settings.rows, settings.trophy_rows), (1, MAX_LEVELS - 1));
+        assert!(!settings.set_levels(MAX_LEVELS - 1, 1, DEFAULT_PER_ROW), "nothing changed");
     }
 
     #[test]
@@ -404,6 +397,7 @@ mod tests {
             display: Some("DISPLAY2".into()),
             scale: Some(2.0),
             theme: Theme::Light,
+            ui_scale: MAX_UI_SCALE,
             trophy_levels: vec![vec![trophy.clone()]],
             hidden_games: vec!["steam:1".into()],
             trophies: Vec::new(),
@@ -412,6 +406,7 @@ mod tests {
         let defaults = Settings::default();
         assert_eq!((settings.rows, settings.trophy_rows, settings.per_row), (defaults.rows, defaults.trophy_rows, defaults.per_row));
         assert_eq!((settings.on_top, settings.display, settings.scale, settings.theme), (false, None, None, Theme::default()));
+        assert_eq!(settings.ui_scale, DEFAULT_UI_SCALE);
         assert_eq!(settings.trophy_levels, vec![vec![trophy]]);
         assert_eq!(settings.hidden_games, vec!["steam:1".to_string()]);
     }
@@ -496,6 +491,22 @@ mod tests {
         settings.trophy_levels = vec![keys(&["a", "gone", "b"]), keys(&["c"])];
         settings.move_trophies(vec![keys(&["b"]), keys(&["a", "c"])]).unwrap();
         assert_eq!(settings.trophy_levels, vec![keys(&["b", "gone"]), keys(&["a", "c"])]);
+    }
+
+    #[test]
+    fn ui_scale_stays_within_the_limits() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.ui_scale, DEFAULT_UI_SCALE);
+        settings.set_ui_scale(1.0 + 3.0 * UI_SCALE_STEP);
+        assert_eq!(settings.ui_scale, 1.15, "steps land on whole percents");
+        settings.set_ui_scale(5.0);
+        assert_eq!(settings.ui_scale, MAX_UI_SCALE);
+        settings.set_ui_scale(0.1);
+        assert_eq!(settings.ui_scale, MIN_UI_SCALE);
+        settings.set_ui_scale(f64::NAN);
+        assert_eq!(settings.ui_scale, DEFAULT_UI_SCALE, "a bad value gives the default");
+        let older: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(older.ui_scale, DEFAULT_UI_SCALE, "older settings keep the normal size");
     }
 
     #[test]

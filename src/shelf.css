@@ -203,8 +203,7 @@ body {
 }
 
 /* The trophy rail keeps the black bar and adds a brushed-brass front edge. */
-.row.trophy .rail,
-.share-rail {
+.row.trophy .rail {
   background:
     linear-gradient(to bottom, transparent 0 calc(100% - 5px), var(--brass-light) calc(100% - 5px), var(--brass-dark)),
     linear-gradient(
@@ -239,8 +238,9 @@ body {
   pointer-events: none;
 }
 
+/* The brass fades only part way to its dark edge, so the dark ink stays legible on it. */
 .row.trophy .rail-label {
-  background: linear-gradient(to bottom, var(--brass-light), var(--brass-dark));
+  background: linear-gradient(to bottom, var(--brass-light), color-mix(in srgb, var(--brass-light) 55%, var(--brass-dark)));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.35),
     0 2px 4px rgba(0, 0, 0, 0.5);
@@ -750,6 +750,13 @@ body {
   text-wrap: pretty;
 }
 
+/* How to handle the slab, until the user has: a quiet line under the foot. */
+.cert-hint {
+  margin: 9px 0 0;
+  color: #9aa1a9;
+  font-size: 12px;
+}
+
 /* The foot of the certificate, below a hairline: the grade on the left, printed as a small foil
    chip beside the share of players, and the game's play time on the right, when its launcher
    records it. Only the chip is foil; the figures are printed straight onto the black stock. */
@@ -829,9 +836,9 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* The image made when an achievement is dragged off the shelf to share it: the slab standing on
-   a length of trophy rail beside its certificate, on the dark of the setup windows' bench. It is
-   only ever drawn by src/share.ts, never shown on the shelf. */
+/* The image made when an achievement is dragged off the shelf to share it: the slab beside its
+   certificate, on the dark of the setup windows' bench. It is only ever drawn by src/share.ts,
+   never shown on the shelf. */
 .share-card {
   display: flex;
   align-items: center;
@@ -852,23 +859,17 @@ body {
   width: 136px;
 }
 
-/* Brought closer, as when lifted on the shelf; its foot sits down in the rail's slot. */
+/* Brought closer, as when lifted on the shelf. */
 .share-slab {
   position: relative;
   z-index: 2;
   zoom: 1.6;
-  margin-bottom: -4px;
 }
 
 .share-card .slab,
 .share-preview .slab {
   animation: none;
   transition: none;
-}
-
-.share-rail {
-  align-self: stretch;
-  margin: 0;
 }
 
 .share-mark {

@@ -3,31 +3,31 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Export shelf pictures</title>
+    <title>Export shelves</title>
     <link rel="stylesheet" href="/src/exporter.css" />
   </head>
   <body data-view="pictures">
-    <!-- Pictures: the set of pictures to export, the selected one's preview, and its options. -->
+    <!-- Shelves: the set of shelves to export, the selected one's preview, and its options. -->
     <div class="ex-app" id="pictures-view">
       <aside class="ex-side" aria-labelledby="set-heading">
         <div class="ex-side-head">
-          <h2 id="set-heading" class="divider-card">Pictures</h2>
+          <h2 id="set-heading" class="divider-card">Shelves</h2>
         </div>
-        <ul id="image-list" class="ex-images" aria-label="Pictures in the set"></ul>
+        <ul id="image-list" class="ex-images" aria-label="Shelves"></ul>
         <div class="ex-add">
           <button id="add-main" class="btn" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>Main shelf
           </button>
-          <select id="add-game" class="select" aria-label="Add a picture of a game shelf"></select>
         </div>
 
-        <div class="ex-side-head ex-shelves-head">
-          <h2 id="shelves-heading" class="divider-card">Game shelves</h2>
-        </div>
-        <ul id="shelf-list" class="ex-shelves" aria-labelledby="shelves-heading"></ul>
-        <button id="new-shelf" class="btn ex-new-shelf" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>New game shelf
-        </button>
+        <!-- Game shelves wait behind a disclosure, so the first view is only the set. -->
+        <details class="ex-more ex-shelves-drawer">
+          <summary class="ex-more-summary">Game shelves</summary>
+          <ul id="shelf-list" class="ex-shelves" aria-label="Game shelves"></ul>
+          <button id="new-shelf" class="btn ex-new-shelf" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>New game shelf
+          </button>
+        </details>
       </aside>
 
       <main class="ex-stage-wrap">
@@ -35,16 +35,35 @@
         <p id="stage-size" class="ex-stage-size muted"></p>
       </main>
 
-      <aside id="options" class="ex-options" aria-label="Picture options"></aside>
+      <aside id="options" class="ex-options" aria-label="Shelf options"></aside>
 
       <footer class="ex-bar">
+        <span data-ui-scale></span>
         <p id="status" class="ex-status" role="status"></p>
-        <span id="ticked" class="ex-ticked muted"></span>
-        <button id="copy" class="btn" type="button" title="Copy the selected picture">Copy</button>
+        <div id="scope" class="seg" role="group" aria-label="Shelves to export" hidden>
+          <button type="button" data-scope="one">This shelf</button>
+          <button type="button" data-scope="all">All</button>
+        </div>
+        <button id="copy" class="btn" type="button">Copy</button>
         <button id="save" class="btn" type="button">Save PNGs...</button>
         <button id="post" class="btn btn-primary" type="button">Post to Steam</button>
       </footer>
     </div>
+
+    <!-- Asks before posting: posted artwork is public on the Steam profile at once. -->
+    <dialog id="post-confirm" class="ex-confirm" aria-labelledby="post-confirm-title" aria-describedby="post-confirm-body">
+      <form method="dialog">
+        <h2 id="post-confirm-title">Post to Steam?</h2>
+        <p id="post-confirm-body">
+          Steam shows posted artwork publicly on your profile<span id="post-confirm-replace" hidden>, replacing your last
+          set,</span> and posting agrees to Steam's terms for uploads.
+        </p>
+        <div class="ex-confirm-actions">
+          <button class="btn" type="submit" value="cancel" autofocus>Cancel</button>
+          <button id="post-confirm-ok" class="btn btn-primary" type="submit" value="post">Post publicly</button>
+        </div>
+      </form>
+    </dialog>
 
     <!-- Game shelf editor: choose a game, then curate its achievements onto rails. -->
     <div class="ex-app ex-editor" id="editor-view" hidden>
@@ -72,13 +91,13 @@
             <input id="shelf-name" class="input" type="text" maxlength="80" />
           </label>
           <div class="ex-row">
-            <span class="setting-label">Per rail</span>
-            <div class="stepper" role="group" aria-label="Achievements a rail">
-              <button id="per-row-remove" type="button" aria-label="Fewer a rail">
+            <span class="setting-label">Per level</span>
+            <div class="stepper" role="group" aria-label="Achievements per level">
+              <button id="per-row-remove" type="button" aria-label="Fewer per level">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12" /></svg>
               </button>
               <output id="per-row" class="figure"></output>
-              <button id="per-row-add" type="button" aria-label="More a rail">
+              <button id="per-row-add" type="button" aria-label="More per level">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12" /></svg>
               </button>
             </div>
@@ -87,9 +106,9 @@
 
         <section class="ex-group">
           <h3 class="ex-group-title">Order</h3>
-          <p class="setting-hint">Drag to reorder or move between rails.</p>
+          <p class="setting-hint">Drag to reorder, or onto another level.</p>
           <div id="order" class="ex-order"></div>
-          <button id="add-level" class="link" type="button">Add a rail</button>
+          <button id="add-level" class="link" type="button">Add a level</button>
         </section>
 
         <section class="ex-group">
@@ -110,12 +129,16 @@
         </section>
 
         <div class="ex-editor-actions">
-          <button id="editor-delete" class="link" type="button">Delete shelf</button>
           <button id="editor-cancel" class="btn" type="button">Cancel</button>
-          <button id="editor-save" class="btn btn-primary" type="button">Save shelf</button>
+          <button id="editor-save" class="btn btn-primary" type="button">Save game shelf</button>
+          <button id="editor-delete" class="btn ex-delete" type="button">Delete game shelf</button>
         </div>
         <p id="editor-status" class="ex-status" role="status"></p>
       </aside>
+
+      <footer class="ex-bar">
+        <span data-ui-scale></span>
+      </footer>
     </div>
 
     <script type="module" src="/src/exporter.ts"></script>

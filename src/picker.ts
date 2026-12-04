@@ -3,7 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { dropPlace, findPlace, moveTo, type LevelGeometry, type Place } from "./levels";
 import { formatDuration, formatPlaytime } from "./playtime";
 import { gradeLabel, platinumLabel, rarityTier } from "./rarity";
+import { miniShelf } from "./miniature";
 import { slidingSeg } from "./seg";
+import { uiScaleControls } from "./uiscale";
 
 type Source = "steam" | "gog" | "ubisoft" | "ea" | "retro" | "xbox" | "epic" | "psn" | "rpcs3" | "shadps4" | "xenia" | "bbport" | "rockstar";
 type Launcher = Source | "all";
@@ -37,10 +39,8 @@ interface PickerData {
   launchers: Source[];
   /** Trophies on each rail of the shelf. */
   perRow: number;
-  /** Trophy levels on the shelf, and whether one can be added or removed. */
+  /** Trophy levels on the shelf. */
   trophyRows: number;
-  canAddTrophyRow: boolean;
-  canRemoveTrophyRow: boolean;
   /** Every saved trophy level, top first, including any past `trophyRows`. */
   trophies: TrophyKey[][];
   items: PickerItem[];
@@ -50,12 +50,24 @@ interface PickerData {
   playtimes: Record<string, number>;
 }
 
-/** The part of the settings view that `change_shelf_rows` returns which the picker uses. */
+/** A hidden game, listed only after Windows Hello. */
+interface HiddenGame {
+  key: string;
+  name: string;
+}
+
+/**
+ * The part of the settings view the picker uses for the shelf's levels, as `get_settings` and
+ * `set_shelf_levels` return it and `settings-changed` sends it.
+ */
 interface ShelfLevels {
+  /** Recent levels. */
+  rows: number;
   trophyRows: number;
+  maxLevels: number;
   perRow: number;
-  canAddRow: boolean;
-  canRemoveTrophyRow: boolean;
+  minPerRow: number;
+  maxPerRow: number;
 }
 
 interface TrophyKey {
@@ -130,23 +142,25 @@ const TIERS: { value: string; label: string }[] = [
 const SORT_LABELS: Record<Sort, string> = { newest: "Newest unlocks", rarest: "Rarest first", platinum: "Platinums first" };
 const GAME_SORT_LABELS: Record<GameSort, string> = { az: "A to Z", recent: "Recently unlocked", most: "Most unlocked" };
 
+/** Only how the list is browsed is remembered; filters start fresh each time the picker opens. */
 const STORE = {
   view: "picker-view",
-  launcher: "picker-launcher",
   sort: "picker-sort",
   gameSort: "picker-game-sort",
-  tiers: "picker-tiers",
-  platinum: "picker-platinum",
-  shelf: "picker-shelf-filter",
 };
-const HINT_EMPTY = "Open a game and click the achievements you are proudest of. They go on the brass rails above your recent unlocks.";
-const HINT_PLACED = "Drag a trophy to move it along or between rails. Click one to take it off.";
+/** Filters earlier versions remembered, forgotten so they can't hide games next time. */
+const FORGOTTEN_KEYS = ["picker-launcher", "picker-tiers", "picker-platinum", "picker-shelf-filter"];
+const SHELF_FILTER_LABELS: Record<ShelfFilter, string> = { any: "Any", on: "On the shelf", off: "Not on the shelf" };
+const HINT_EMPTY = "Open a game and click the achievements you are proudest of. They go on the trophy levels above your recent unlocks.";
+const HINT_PLACED = "Drag a trophy along its level or onto another. Click one to take it off.";
 
 const listEl = document.getElementById("list") as HTMLElement;
 const countEl = document.getElementById("count") as HTMLSpanElement;
 const hintEl = document.getElementById("hint") as HTMLParagraphElement;
 const railsEl = document.getElementById("rails") as HTMLElement;
-const statusEl = document.getElementById("status") as HTMLParagraphElement;
+const statusEl = document.getElementById("status") as HTMLDivElement;
+const statusTextEl = document.getElementById("status-text") as HTMLSpanElement;
+const statusActionEl = document.getElementById("status-action") as HTMLButtonElement;
 const searchEl = document.getElementById("search") as HTMLInputElement;
 const sortEl = document.getElementById("sort") as HTMLSelectElement;
 const clearEl = document.getElementById("clear") as HTMLButtonElement;
@@ -154,11 +168,19 @@ const viewsEl = document.getElementById("views") as HTMLElement;
 const launchersEl = document.getElementById("launchers") as HTMLElement;
 const tiersEl = document.getElementById("tiers") as HTMLElement;
 const platinumEl = document.getElementById("platinum") as HTMLButtonElement;
-const shelfFilterEl = document.getElementById("shelf-filter") as HTMLSelectElement;
-const clearFiltersEl = document.getElementById("clear-filters") as HTMLButtonElement;
-const shelfCountEl = document.getElementById("shelf-count") as HTMLOutputElement;
-const shelfAddEl = document.getElementById("shelf-add") as HTMLButtonElement;
-const shelfRemoveEl = document.getElementById("shelf-remove") as HTMLButtonElement;
+const shelfFilterEl = document.getElementById("shelf-filter") as HTMLElement;
+const filterToggleEl = document.getElementById("filter-toggle") as HTMLButtonElement;
+const filterCountEl = document.getElementById("filter-count") as HTMLSpanElement;
+const filterPanelEl = document.getElementById("filter-panel") as HTMLElement;
+const activeFiltersEl = document.getElementById("active-filters") as HTMLElement;
+const hiddenHintEl = document.getElementById("hidden-hint") as HTMLParagraphElement;
+const hiddenListEl = document.getElementById("hidden-list") as HTMLUListElement;
+const hiddenRevealEl = document.getElementById("hidden-reveal") as HTMLButtonElement;
+const miniEl = document.getElementById("mini-shelf") as HTMLElement;
+const pageEl = document.getElementById("page") as HTMLElement;
+const benchEl = document.getElementById("bench") as HTMLElement;
+const barEl = document.getElementById("bar") as HTMLElement;
+const shelfToggleEl = document.getElementById("shelf-toggle") as HTMLButtonElement;
 
 /** Drawn cup for achievements without an icon, as on the shelf. */
 const FALLBACK_ICON =
@@ -172,6 +194,8 @@ const FALLBACK_COVER =
   '<circle cx="60" cy="60" r="22" fill="currentColor"/><circle cx="60" cy="60" r="2.5" fill="#0d0910"/></svg>';
 const HIDE_ICON =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A9.8 9.8 0 0 1 12 5c5 0 9 5 9 7a10 10 0 0 1-2.4 3.4M6.6 6.6C4.4 8 3 10.4 3 12c0 2 4 7 9 7 1.8 0 3.4-.6 4.8-1.5M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
+const REMOVE_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>';
 const BACK_ICON =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>';
 
@@ -193,14 +217,19 @@ let railKeys: Set<string> | null = null;
 let statusTimer: number | undefined;
 
 let view: View = readStored(STORE.view) === "achievements" ? "achievements" : "games";
-let launcher: Launcher = toLauncher(readStored(STORE.launcher));
+let launcher: Launcher = "all";
 let sort: Sort = pick(SORTS, readStored(STORE.sort), "newest");
 let gameSort: GameSort = pick(GAME_SORTS, readStored(STORE.gameSort), "az");
-let tierFilter = new Set<string>(
-  (readStored(STORE.tiers) ?? "").split(",").filter((t) => TIERS.some((tier) => tier.value === t)),
-);
-let platinumOnly = readStored(STORE.platinum) === "1";
-let shelfFilter: ShelfFilter = pick(SHELF_FILTERS, readStored(STORE.shelf), "any");
+let tierFilter = new Set<string>();
+let platinumOnly = false;
+let shelfFilter: ShelfFilter = "any";
+for (const key of FORGOTTEN_KEYS) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Nothing to forget.
+  }
+}
 /** The game opened from the catalog, by game key, or null while the catalog shows. */
 let openGame: string | null = null;
 /** What the catalog's search and scroll were before a game was opened, to restore on Back. */
@@ -234,12 +263,36 @@ function formatDate(unix: number): string {
   return new Date(unix * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 }
 
-function showStatus(text: string) {
-  statusEl.textContent = text;
+/** What the status slip's button does, such as undoing what it reports. */
+interface StatusAction {
+  label: string;
+  run: () => Promise<void>;
+}
+let statusAction: StatusAction | null = null;
+
+/** Shows `text` on the status slip for a few seconds, longer when it offers `action`. */
+function showStatus(text: string, action?: StatusAction) {
+  statusTextEl.textContent = text;
+  statusAction = action ?? null;
+  statusActionEl.hidden = !action;
+  statusActionEl.textContent = action?.label ?? "";
   statusEl.hidden = false;
   window.clearTimeout(statusTimer);
-  statusTimer = window.setTimeout(() => (statusEl.hidden = true), 4000);
+  statusTimer = window.setTimeout(hideStatus, action ? 10000 : 5000);
 }
+
+function hideStatus() {
+  window.clearTimeout(statusTimer);
+  statusEl.hidden = true;
+  statusAction = null;
+}
+
+statusActionEl.addEventListener("click", () => {
+  const action = statusAction;
+  if (!action) return;
+  hideStatus();
+  action.run().catch((err) => showStatus(String(err)));
+});
 
 function readStored(key: string): string | null {
   try {
@@ -259,14 +312,6 @@ function writeStored(key: string, value: string) {
 
 function pick<T extends string>(values: readonly T[], value: string | null, fallback: T): T {
   return values.find((v) => v === value) ?? fallback;
-}
-
-function toLauncher(value: string | null): Launcher {
-  return pick(
-    LAUNCHERS.map((l) => l.value),
-    value,
-    "all",
-  );
 }
 
 function iconFor(item: PickerItem): Promise<string | null> {
@@ -358,6 +403,18 @@ async function showCover(img: HTMLImageElement, game: Game) {
   }
 }
 
+/**
+ * The page scrolls as one (picker.css, .page): the plate scrolls away, the bar sticks to the
+ * top, and the tray can stick above the bar. Positions in the bin are measured from what is
+ * stuck at the top, so the bin scrolls as if it began just under it.
+ */
+const stuckHeight = () => barEl.offsetHeight + (pageEl.classList.contains("tray-out") ? benchEl.offsetHeight : 0);
+/** How far the bin has scrolled under what is stuck at the top. */
+const binScroll = () => pageEl.scrollTop + stuckHeight() - listEl.offsetTop;
+/** Scrolls the page so the bin is `y` px scrolled under what is stuck at the top. */
+const scrollBinTo = (y: number, behavior: ScrollBehavior = "instant") =>
+  pageEl.scrollTo({ top: listEl.offsetTop - stuckHeight() + y, behavior });
+
 /** Icons and covers are loaded only as they scroll into view; a library can hold thousands. */
 const lazyObserver = new IntersectionObserver(
   (entries) => {
@@ -374,7 +431,7 @@ const lazyObserver = new IntersectionObserver(
       if (item) void showIcon(img, item);
     }
   },
-  { root: listEl, rootMargin: "300px" },
+  { root: pageEl, rootMargin: "300px" },
 );
 
 /*
@@ -745,27 +802,32 @@ document.addEventListener("keydown", (event) => {
 });
 
 
-/** Shows the trophy levels and their limits, and resizes the rails to match. */
-function showShelves(levels: number, rowLength: number, canAdd: boolean, canRemove: boolean) {
+/** Sets how many trophies the rails hold, from the trophy levels and achievements on each. */
+function showLevels(levels: number, rowLength: number) {
   trophyRows = levels;
   maxTrophies = levels * rowLength;
   perRail = rowLength;
-  shelfCountEl.value = String(levels);
-  shelfAddEl.disabled = !canAdd;
-  shelfAddEl.title = canAdd ? "Add a trophy shelf" : "The shelf is full. Remove a recent level in Settings to make room.";
-  shelfRemoveEl.disabled = !canRemove;
-  shelfRemoveEl.title = canRemove ? "Remove a trophy shelf" : "The shelf keeps at least one trophy level.";
 }
 
-async function changeShelves(add: boolean) {
+/** Shows all of the shelf's levels, in the rails and the drawing of the shelf beside them. */
+function showShelf(view: ShelfLevels) {
+  showLevels(view.trophyRows, view.perRow);
+  mini.show(
+    { trophyRows: view.trophyRows, rows: view.rows, perRow: view.perRow },
+    { maxLevels: view.maxLevels, minPerRow: view.minPerRow, maxPerRow: view.maxPerRow },
+  );
+}
+
+/** The drawing of the whole shelf, which sets its levels as its handles are dragged. */
+const mini = miniShelf(miniEl, async (levels) => {
   try {
-    const view = await invoke<ShelfLevels>("change_shelf_rows", { trophy: true, add });
-    showShelves(view.trophyRows, view.perRow, view.canAddRow, view.canRemoveTrophyRow);
+    showShelf(await invoke<ShelfLevels>("set_shelf_levels", { ...levels }));
     updateChosen(trophies);
   } catch (err) {
     showStatus(String(err));
+    invoke<ShelfLevels>("get_settings").then(showShelf).catch(console.error);
   }
-}
+});
 
 function stickerText(sticker: HTMLElement, count: number) {
   sticker.hidden = count === 0;
@@ -790,8 +852,7 @@ function updateChosen(levels: TrophyKey[][]) {
   hintEl.textContent = chosen.size ? HINT_PLACED : HINT_EMPTY;
   clearEl.disabled = chosen.size === 0;
   renderRails();
-  countEl.textContent = `${placedCount()} / ${maxTrophies}`;
-}
+  countEl.textContent = `${placedCount()} / ${maxTrophies}`;}
 
 async function setTrophy(key: TrophyKey, trophy: boolean) {
   try {
@@ -903,15 +964,57 @@ function clearFilters() {
   shelfFilter = "any";
   launcher = "all";
   searchEl.value = "";
-  saveFilters();
   render(true);
 }
 
-function saveFilters() {
-  writeStored(STORE.launcher, launcher);
-  writeStored(STORE.tiers, [...tierFilter].join(","));
-  writeStored(STORE.platinum, platinumOnly ? "1" : "0");
-  writeStored(STORE.shelf, shelfFilter);
+/** The Filters panel's filters, leaving the launcher (which has its own bar) and the search. */
+function clearPanelFilters() {
+  tierFilter = new Set();
+  platinumOnly = false;
+  shelfFilter = "any";
+  render(true);
+}
+
+/**
+ * The Filters panel's filters that are on, each with what takes it off, for the chips under the
+ * search. The launcher bar shows its own choice, so it has no chip.
+ */
+function activeFilters(): { label: string; remove: () => void }[] {
+  const on: { label: string; remove: () => void }[] = [];
+  for (const tier of TIERS) {
+    if (tierFilter.has(tier.value)) on.push({ label: tier.label, remove: () => tierFilter.delete(tier.value) });
+  }
+  if (platinumOnly) on.push({ label: "Platinum only", remove: () => (platinumOnly = false) });
+  if (shelfFilter !== "any") on.push({ label: SHELF_FILTER_LABELS[shelfFilter], remove: () => (shelfFilter = "any") });
+  return on;
+}
+
+/** The chips under the search naming each filter that is on, and the count on the Filters button. */
+function renderActiveFilters() {
+  const on = activeFilters();
+  filterCountEl.hidden = on.length === 0;
+  filterCountEl.textContent = String(on.length);
+  filterToggleEl.setAttribute("aria-label", on.length ? `Filters, ${on.length} on` : "Filters");
+  activeFiltersEl.hidden = on.length === 0;
+  const chips = on.map(({ label, remove }) => {
+    const chip = el("button", "chip chip-active");
+    chip.type = "button";
+    chip.setAttribute("aria-label", `Remove the ${label} filter`);
+    chip.append(label);
+    chip.insertAdjacentHTML("beforeend", REMOVE_ICON);
+    chip.addEventListener("click", () => {
+      remove();
+      render(true);
+    });
+    return chip;
+  });
+  if (on.length > 1) {
+    const all = el("button", "link", "Clear all");
+    all.type = "button";
+    all.addEventListener("click", clearPanelFilters);
+    chips.push(all);
+  }
+  activeFiltersEl.replaceChildren(...chips);
 }
 
 /* ---- Controls ---- */
@@ -925,11 +1028,10 @@ function renderControls() {
   const shown = shownItems();
   const games = (source: Launcher) => new Set((source === "all" ? shown : shown.filter((i) => i.source === source)).map(groupKeyOf)).size;
   // Only the buttons are redrawn, so the sliding thumb stays and can glide to the new selection.
+  // Launchers with no games are left out, unless one is the one chosen.
   for (const button of launchersEl.querySelectorAll("button")) button.remove();
   launchersEl.append(
-    ...LAUNCHERS.filter(
-      ({ value, optional }) => !optional || value === launcher || launchers.includes(value as Source),
-    ).map(({ value, label }) => {
+    ...LAUNCHERS.filter(({ value }) => value === "all" || value === launcher || games(value) > 0).map(({ value, label }) => {
       // "All" stays in sight at the bar's start while the launchers scroll behind it.
       const button = el("button", value === "all" ? "seg-pin" : "");
       button.type = "button";
@@ -940,7 +1042,6 @@ function renderControls() {
       button.append(label, el("span", "seg-count", String(count)));
       button.addEventListener("click", () => {
         launcher = value;
-        saveFilters();
         render(true);
       });
       return button;
@@ -950,7 +1051,9 @@ function renderControls() {
     chip.setAttribute("aria-pressed", String(tierFilter.has(chip.dataset.tier!)));
   }
   platinumEl.setAttribute("aria-pressed", String(platinumOnly));
-  shelfFilterEl.value = shelfFilter;
+  for (const button of shelfFilterEl.querySelectorAll<HTMLButtonElement>("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.shelf === shelfFilter));
+  }
   const options = inCatalog()
     ? GAME_SORTS.map((s) => new Option(GAME_SORT_LABELS[s], s))
     : SORTS.map((s) => new Option(SORT_LABELS[s], s));
@@ -959,7 +1062,7 @@ function renderControls() {
   const game = openGame ? drawnGames.get(openGame) : undefined;
   searchEl.placeholder = inCatalog() ? "Search games" : game ? `Search ${game.name}` : "Search achievements or games";
   searchEl.setAttribute("aria-label", searchEl.placeholder);
-  clearFiltersEl.hidden = !(achievementFiltersOn() || launcher !== "all");
+  renderActiveFilters();
 }
 
 function tierChips() {
@@ -973,7 +1076,6 @@ function tierChips() {
       chip.append(swatch, label);
       chip.addEventListener("click", () => {
         if (!tierFilter.delete(value)) tierFilter.add(value);
-        saveFilters();
         render(true);
       });
       return chip;
@@ -983,25 +1085,44 @@ function tierChips() {
 
 /* ---- The list ---- */
 
-function emptyState(message: string, offerClear: boolean): HTMLElement {
+/** The way out of an empty list: clearing the filters, or signing in to accounts in Settings. */
+type EmptyOffer = "clear" | "settings" | null;
+
+function emptyState(message: string, offer: EmptyOffer): HTMLElement {
   const box = el("div", "empty");
   box.append(el("p", "", message));
-  if (offerClear) {
+  if (offer === "clear") {
     const button = el("button", "btn", "Clear filters");
     button.type = "button";
     button.addEventListener("click", clearFilters);
+    box.append(button);
+  } else if (offer === "settings") {
+    const button = el("button", "btn", "Open Settings");
+    button.type = "button";
+    button.addEventListener("click", () => void invoke("open_settings_window").catch((err) => showStatus(String(err))));
     box.append(button);
   }
   return box;
 }
 
-/** The message when the launcher itself has nothing, or null when it has achievements. */
-function launcherEmpty(): string | null {
+/** The message when the launcher itself has nothing, and its way out; null when it has achievements. */
+function launcherEmpty(): { message: string; offer: EmptyOffer } | null {
   if (launcherItems().length) return null;
   const entry = LAUNCHERS.find((l) => l.value === launcher);
-  if (entry?.missing && !launchers.includes(entry.value as Source)) return entry.missing;
-  if (launcher === "all" && launchers.length === 0) return "No supported launcher was found on this PC.";
-  return "No unlocked achievements found yet. New unlocks show up here as they happen.";
+  if (entry?.missing && !launchers.includes(entry.value as Source)) {
+    return { message: entry.missing, offer: entry.missing.includes("Settings") ? "settings" : "clear" };
+  }
+  if (launcher === "all" && launchers.length === 0) {
+    return {
+      message:
+        "No Steam, GOG, Ubisoft Connect or EA app achievements were found on this PC. Sign in to RetroAchievements, Xbox, PlayStation, Epic Games or Rockstar Games in Settings to bring in yours.",
+      offer: "settings",
+    };
+  }
+  return {
+    message: "No unlocked achievements found yet. New unlocks show up here as they happen.",
+    offer: launcher !== "all" ? "clear" : "settings",
+  };
 }
 
 function renderSleeve(game: Game): HTMLButtonElement {
@@ -1039,8 +1160,8 @@ function renderCatalog() {
   const all = gamesOf(launcherItems());
   const games = all.filter((g) => (!achievementFiltersOn() || g.matches.length) && (!q || g.name.toLowerCase().includes(q)));
   const empty = launcherEmpty();
-  if (empty) return listEl.replaceChildren(emptyState(empty, launcher !== "all"));
-  if (!games.length) return listEl.replaceChildren(emptyState(`No games match ${describeFilters()}.`, true));
+  if (empty) return listEl.replaceChildren(emptyState(empty.message, empty.offer));
+  if (!games.length) return listEl.replaceChildren(emptyState(`No games match ${describeFilters()}.`, "clear"));
 
   if (gameSort === "az") games.sort((a, b) => filingName(a.name).localeCompare(filingName(b.name), undefined, { sensitivity: "base" }));
   if (gameSort === "most") games.sort((a, b) => b.items.length - a.items.length);
@@ -1099,7 +1220,7 @@ function renderCatalog() {
 function jumpTo(letter: string, smooth = !reducedMotion()) {
   const section = listEl.querySelector<HTMLElement>(`section[data-letter="${letter === "#" ? "#" : letter}"]`);
   if (!section) return;
-  listEl.scrollTo({ top: section.offsetTop - 8, behavior: smooth ? "smooth" : "instant" });
+  scrollBinTo(section.offsetTop - 8, smooth ? "smooth" : "instant");
 }
 
 /**
@@ -1115,7 +1236,7 @@ function spyLetter() {
   let current: string | undefined = scrubLetter ?? undefined;
   if (!current) {
     for (const section of listEl.querySelectorAll<HTMLElement>("section.crate")) {
-      if (section.offsetTop - listEl.scrollTop <= 40) current = section.dataset.letter;
+      if (section.offsetTop - binScroll() <= 40) current = section.dataset.letter;
       else break;
     }
   }
@@ -1129,7 +1250,7 @@ function spyLetter() {
 }
 
 let spyFrame = 0;
-listEl.addEventListener(
+pageEl.addEventListener(
   "scroll",
   () => {
     if (spyFrame) return;
@@ -1290,21 +1411,21 @@ function renderGame(game: Game) {
   hide.type = "button";
   hide.innerHTML = HIDE_ICON;
   hide.append("Hide game");
-  hide.title = "Leave this game out of the list. Show it again from Settings.";
+  hide.title = "Leave this game out of the list. Show it again from Hidden games under Filters.";
   hide.addEventListener("click", () => void hideGame(game));
   head.append(back, cover, title, hide);
   layout.append(head);
   const list = sortItems(game.matches.filter((i) => matchesQuery(i, false)));
-  layout.append(list.length ? tileGrid(list, false) : emptyState(`No achievements in ${game.name} match ${describeFilters()}.`, true));
+  layout.append(list.length ? tileGrid(list, false) : emptyState(`No achievements in ${game.name} match ${describeFilters()}.`, "clear"));
   listEl.replaceChildren(layout);
 }
 
 /** Every achievement across games: by game when newest first, one ranked list otherwise. */
 function renderAchievements() {
   const empty = launcherEmpty();
-  if (empty) return listEl.replaceChildren(emptyState(empty, launcher !== "all"));
+  if (empty) return listEl.replaceChildren(emptyState(empty.message, empty.offer));
   const matches = launcherItems().filter((i) => passes(i) && matchesQuery(i, true));
-  if (!matches.length) return listEl.replaceChildren(emptyState(`No achievements match ${describeFilters()}.`, true));
+  if (!matches.length) return listEl.replaceChildren(emptyState(`No achievements match ${describeFilters()}.`, "clear"));
   const layout = el("div", "wrap achievements-view");
   if (sort === "newest") {
     for (const game of gamesOf(matches)) {
@@ -1346,7 +1467,8 @@ function render(toTop = false) {
     renderCatalog();
   }
   listEl.setAttribute("aria-busy", "false");
-  if (toTop) listEl.scrollTop = 0;
+  // Back to the bin's start, without bringing the plate back if it had scrolled away.
+  if (toTop) pageEl.scrollTop = Math.min(pageEl.scrollTop, listEl.offsetTop - barEl.offsetHeight);
   updateChosen(trophies);
 }
 
@@ -1364,12 +1486,105 @@ async function hideGame(game: Game) {
   items = items.flatMap((i) => (groupKeyOf(i) !== game.key ? [i] : chosen.has(keyOf(i)) ? [{ ...i, gameHidden: true }] : []));
   itemsByKey = new Map(items.map((i) => [keyOf(i), i]));
   closeGameView();
-  showStatus(`${game.name} is hidden. You can show it again in Settings.`);
+  showStatus(`${game.name} is hidden.`, {
+    label: "Undo",
+    // The next load brings the game back into the list.
+    run: () => invoke<void>("undo_hide_game"),
+  });
 }
+
+/* ---- Hidden games ---- */
+
+/** The hidden games while Windows Hello's verification lasts, or null while they are out of sight. */
+let hiddenGames: HiddenGame[] | null = null;
+
+/** The filters' hidden games section. It looks the same whether or not any game is hidden until Windows Hello verifies the user. */
+function drawHidden() {
+  if (!hiddenGames) {
+    hiddenHintEl.textContent = "Games you hid stay out of this list. Seeing them asks for your Windows PIN, face or fingerprint.";
+  } else if (hiddenGames.length) {
+    hiddenHintEl.textContent = "Show a game to put it back in the list.";
+  } else {
+    hiddenHintEl.textContent = "No games are hidden. Open a game and choose Hide game to leave it out.";
+  }
+  hiddenRevealEl.textContent = hiddenGames ? "Hide the list" : "Show hidden games";
+  hiddenListEl.hidden = !hiddenGames?.length;
+  hiddenListEl.replaceChildren(
+    ...(hiddenGames ?? []).map((game) => {
+      const row = el("li", "hidden-game");
+      const show = el("button", "btn", "Show");
+      show.type = "button";
+      show.setAttribute("aria-label", `Show ${game.name} in the list`);
+      show.addEventListener("click", async () => {
+        show.disabled = true;
+        try {
+          hiddenGames = await invoke<HiddenGame[]>("show_hidden_game", { gameKey: game.key });
+          drawHidden();
+          showStatus(`${game.name} is back in the list.`);
+        } catch (err) {
+          // The verification ran out: the list goes out of sight until verified again.
+          lockHidden();
+          showStatus(String(err));
+        }
+      });
+      row.append(el("span", "hidden-name", game.name), show);
+      return row;
+    }),
+  );
+}
+
+/** Puts the hidden games out of sight, here and in the backend. */
+function lockHidden() {
+  if (hiddenGames) void invoke("lock_hidden_games").catch(() => {});
+  hiddenGames = null;
+  drawHidden();
+}
+
+hiddenRevealEl.addEventListener("click", async () => {
+  if (hiddenGames) return lockHidden();
+  hiddenRevealEl.disabled = true;
+  try {
+    hiddenGames = await invoke<HiddenGame[]>("hidden_games");
+    drawHidden();
+  } catch (err) {
+    if (String(err) !== "Windows Hello was cancelled.") showStatus(String(err));
+  } finally {
+    hiddenRevealEl.disabled = false;
+  }
+});
+
+// A game hidden meanwhile isn't in the list, so it goes out of sight until verified again.
+listen("hidden-games-locked", () => {
+  hiddenGames = null;
+  drawHidden();
+});
+
+/* ---- The filter panel ---- */
+
+/** Opens the panel under the Filters button, kept inside the window. */
+function placeFilterPanel() {
+  const button = filterToggleEl.getBoundingClientRect();
+  const width = filterPanelEl.offsetWidth;
+  const left = Math.min(Math.max(12, button.right - width), window.innerWidth - width - 12);
+  filterPanelEl.style.left = `${left}px`;
+  filterPanelEl.style.top = `${button.bottom + 8}px`;
+  filterPanelEl.style.maxHeight = `${window.innerHeight - button.bottom - 20}px`;
+}
+
+filterPanelEl.addEventListener("toggle", (event) => {
+  const open = (event as ToggleEvent).newState === "open";
+  filterToggleEl.setAttribute("aria-expanded", String(open));
+  if (open) placeFilterPanel();
+  // Hidden games go out of sight again with the panel.
+  else lockHidden();
+});
+window.addEventListener("resize", () => {
+  if (filterPanelEl.matches(":popover-open")) placeFilterPanel();
+});
 
 function openGameView(key: string) {
   catalogQuery = searchEl.value;
-  catalogScroll = listEl.scrollTop;
+  catalogScroll = pageEl.scrollTop;
   searchEl.value = "";
   openGame = key;
   render(true);
@@ -1379,7 +1594,7 @@ function closeGameView() {
   openGame = null;
   searchEl.value = catalogQuery;
   render();
-  listEl.scrollTop = catalogScroll;
+  pageEl.scrollTop = catalogScroll;
   spyLetter();
 }
 
@@ -1399,14 +1614,14 @@ async function load() {
   try {
     data = await invoke<PickerData>("get_unlocked");
   } catch (err) {
-    listEl.replaceChildren(emptyState(String(err), false));
+    listEl.replaceChildren(emptyState(String(err), null));
     listEl.setAttribute("aria-busy", "false");
     return;
   }
   const changed =
     data.items.length !== items.length ||
     data.items.some((item, i) => keyOf(item) !== keyOf(items[i]) || !item.gameHidden !== !items[i].gameHidden);
-  showShelves(data.trophyRows, data.perRow, data.canAddTrophyRow, data.canRemoveTrophyRow);
+  showLevels(data.trophyRows, data.perRow);
   launchers = data.launchers;
   items = data.items;
   itemsByKey = new Map(items.map((i) => [keyOf(i), i]));
@@ -1417,9 +1632,9 @@ async function load() {
   chosen = new Set(trophies.flat().map(keyOf));
   // Choosing a trophy also fires an update; only rebuild the list when the achievements changed.
   if (changed || listEl.getAttribute("aria-busy") === "true") {
-    const scroll = listEl.scrollTop;
+    const scroll = pageEl.scrollTop;
     render();
-    listEl.scrollTop = scroll;
+    pageEl.scrollTop = scroll;
     spyLetter();
   } else {
     updateChosen(trophies);
@@ -1443,45 +1658,132 @@ sortEl.addEventListener("change", () => {
 searchEl.addEventListener("input", () => render(true));
 platinumEl.addEventListener("click", () => {
   platinumOnly = !platinumOnly;
-  saveFilters();
   render(true);
 });
-shelfFilterEl.addEventListener("change", () => {
-  shelfFilter = pick(SHELF_FILTERS, shelfFilterEl.value, "any");
-  saveFilters();
-  render(true);
-});
-clearFiltersEl.addEventListener("click", clearFilters);
-// On a narrow window the filter rows (or, a little wider, the launcher bar) scroll sideways:
-// the mouse wheel scrolls them, and the fade at their edge goes once nothing more is hidden.
-for (const row of document.querySelectorAll<HTMLElement>(".filter-row, #launchers")) {
-  const markEnd = () => row.classList.toggle("at-end", row.scrollLeft + row.clientWidth >= row.scrollWidth - 1);
-  row.addEventListener(
-    "wheel",
-    (event) => {
-      if (row.scrollWidth <= row.clientWidth || !event.deltaY || event.shiftKey) return;
-      event.preventDefault();
-      row.scrollLeft += event.deltaY;
-    },
-    { passive: false },
-  );
-  row.addEventListener("scroll", markEnd, { passive: true });
-  new ResizeObserver(markEnd).observe(row);
+for (const button of shelfFilterEl.querySelectorAll<HTMLButtonElement>("button")) {
+  button.addEventListener("click", () => {
+    shelfFilter = pick(SHELF_FILTERS, button.dataset.shelf ?? null, "any");
+    render(true);
+  });
 }
 slidingSeg(viewsEl);
 slidingSeg(launchersEl);
+// When the launcher bar is wider than the window it scrolls sideways: the mouse wheel scrolls
+// it, and the fade at its edge goes once nothing more is hidden.
+{
+  const markEnd = () =>
+    launchersEl.classList.toggle("at-end", launchersEl.scrollLeft + launchersEl.clientWidth >= launchersEl.scrollWidth - 1);
+  launchersEl.addEventListener(
+    "wheel",
+    (event) => {
+      if (launchersEl.scrollWidth <= launchersEl.clientWidth || !event.deltaY || event.shiftKey) return;
+      event.preventDefault();
+      launchersEl.scrollLeft += event.deltaY;
+    },
+    { passive: false },
+  );
+  launchersEl.addEventListener("scroll", markEnd, { passive: true });
+  new ResizeObserver(markEnd).observe(launchersEl);
+}
+drawHidden();
+// Clearing takes everything off at once, so it can be undone for a few seconds.
 clearEl.addEventListener("click", () => {
+  const placed = placedCount();
   invoke("clear_trophies")
-    .then(() => updateChosen([]))
+    .then(() => {
+      updateChosen([]);
+      showStatus(placed === 1 ? "Took 1 trophy off the shelf." : `Took ${placed} trophies off the shelf.`, {
+        label: "Undo",
+        run: async () => updateChosen(await invoke<TrophyKey[][]>("undo_clear_trophies")),
+      });
+    })
     .catch((err) => showStatus(String(err)));
 });
-shelfAddEl.addEventListener("click", () => void changeShelves(true));
-shelfRemoveEl.addEventListener("click", () => void changeShelves(false));
-// Escape steps back out of a game, unless it is cancelling a drag or clearing the search.
+// The levels can also change elsewhere (Reset in Settings), so the drawing follows every change.
+listen<ShelfLevels>("settings-changed", (event) => showShelf(event.payload));
+invoke<ShelfLevels>("get_settings").then(showShelf).catch(console.error);
+// The plate scrolls away with the bin. Once it is out of sight the Shelf button shows, and
+// slides the plate back down over the bin as a tray: it sticks to the top of the window above
+// the bar, so nothing under it moves. It stays out until the button or Escape puts it away, or
+// the page scrolls back to where the plate sits anyway.
+
+/** Keeps the lengths picker.css lays the stuck bar, tray and divider rail out with. */
+function measureStuck() {
+  const tray = pageEl.classList.contains("tray-out") ? benchEl.offsetHeight : 0;
+  const stuck = barEl.offsetHeight + tray;
+  pageEl.style.setProperty("--tray-h", `${tray}px`);
+  pageEl.style.setProperty("--stuck-h", `${stuck}px`);
+  pageEl.style.setProperty("--bin-h", `${pageEl.clientHeight - stuck}px`);
+  pageEl.classList.toggle("short-bin", pageEl.clientHeight - stuck <= 400);
+}
+
+/** Shows the Shelf button once the plate has scrolled out of sight, or while it is a tray. */
+function showShelfToggle() {
+  shelfToggleEl.hidden = !benchEl.classList.contains("tray") && pageEl.scrollTop < benchEl.offsetHeight;
+}
+
+function setTray(out: boolean) {
+  if (pageEl.classList.contains("tray-out") === out) return;
+  if (out) {
+    benchEl.classList.add("tray");
+    // Laid out above the window first, so it slides down from there.
+    void benchEl.offsetHeight;
+    benchEl.classList.add("out");
+  } else if (pageEl.scrollTop < benchEl.offsetHeight) {
+    // Scrolled back to where the plate partly shows: sliding it up would leave it popping back
+    // in, so it settles straight into its place.
+    return dropTray();
+  } else {
+    benchEl.classList.remove("out");
+  }
+  pageEl.classList.toggle("tray-out", out);
+  shelfToggleEl.setAttribute("aria-expanded", String(out));
+  shelfToggleEl.title = out ? "Put the shelf away" : "Show the shelf";
+  measureStuck();
+}
+
+/** Puts the tray back into the page at once, where it can no longer be told from the plate. */
+function dropTray() {
+  benchEl.classList.remove("tray", "out");
+  pageEl.classList.remove("tray-out");
+  shelfToggleEl.setAttribute("aria-expanded", "false");
+  shelfToggleEl.title = "Show the shelf";
+  measureStuck();
+}
+
+benchEl.addEventListener("transitionend", (event) => {
+  if (event.target !== benchEl || event.propertyName !== "transform") return;
+  // Put away: back into its place in the page, above the window.
+  if (!benchEl.classList.contains("out")) benchEl.classList.remove("tray");
+});
+
+shelfToggleEl.addEventListener("click", () => setTray(!pageEl.classList.contains("tray-out")));
+
+pageEl.addEventListener(
+  "scroll",
+  () => {
+    // Back at the top, the tray is just the plate in its place.
+    if (pageEl.scrollTop <= 0 && benchEl.classList.contains("tray")) dropTray();
+    showShelfToggle();
+  },
+  { passive: true },
+);
+new ResizeObserver(() => {
+  measureStuck();
+  showShelfToggle();
+}).observe(barEl);
+new ResizeObserver(measureStuck).observe(benchEl);
+new ResizeObserver(measureStuck).observe(pageEl);
+measureStuck();
+// Escape puts the tray away, or else steps back out of a game, unless it is cancelling a drag
+// or clearing the search.
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || railDrag || !openGame) return;
+  if (event.key !== "Escape" || railDrag || filterPanelEl.matches(":popover-open")) return;
+  if (pageEl.classList.contains("tray-out")) return setTray(false);
+  if (!openGame) return;
   if (event.target === searchEl && searchEl.value) return;
   closeGameView();
 });
 listen("achievements-updated", () => void load());
+uiScaleControls();
 void load();

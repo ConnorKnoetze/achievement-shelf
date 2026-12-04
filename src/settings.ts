@@ -1,66 +1,43 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { slidingSeg } from "./seg";
+import { uiScaleControls } from "./uiscale";
 
+/** The part of `get_settings`' view this window shows; the shelf's levels are the picker's. */
 interface SettingsView {
-  rows: number;
-  trophyRows: number;
-  maxLevels: number;
-  perRow: number;
-  minPerRow: number;
-  maxPerRow: number;
   display: string;
   displays: { name: string; label: string }[];
   scale: number;
   minScale: number;
   maxScale: number;
   scaleIsDefault: boolean;
-  canAddRow: boolean;
-  canRemoveRecentRow: boolean;
-  canRemoveTrophyRow: boolean;
   onTop: boolean;
   autostart: boolean;
   theme: Theme;
-}
-
-/** A hidden game, listed only after Windows Hello. */
-interface HiddenGame {
-  key: string;
-  name: string;
+  uiScale: number;
+  minUiScale: number;
+  maxUiScale: number;
 }
 
 type Theme = "dark" | "light" | "system";
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-const totalEl = byId<HTMLSpanElement>("levels-total");
-const trophyRowsEl = byId<HTMLOutputElement>("trophy-rows");
-const recentRowsEl = byId<HTMLOutputElement>("recent-rows");
-const trophyAddEl = byId<HTMLButtonElement>("trophy-add");
-const trophyRemoveEl = byId<HTMLButtonElement>("trophy-remove");
-const recentAddEl = byId<HTMLButtonElement>("recent-add");
-const recentRemoveEl = byId<HTMLButtonElement>("recent-remove");
-const perRowEl = byId<HTMLOutputElement>("per-row");
-const perRowHintEl = byId<HTMLSpanElement>("per-row-hint");
-const perRowAddEl = byId<HTMLButtonElement>("per-row-add");
-const perRowRemoveEl = byId<HTMLButtonElement>("per-row-remove");
+const trophyOpenEl = byId<HTMLButtonElement>("trophy-open");
 const displayEl = byId<HTMLSelectElement>("display");
 const scaleEl = byId<HTMLInputElement>("scale");
 const scaleValueEl = byId<HTMLOutputElement>("scale-value");
 const scaleResetEl = byId<HTMLButtonElement>("scale-reset");
 const onTopEl = byId<HTMLInputElement>("on-top");
 const autostartEl = byId<HTMLInputElement>("autostart");
-const themeSystemEl = byId<HTMLInputElement>("theme-system");
-const themeLightEl = byId<HTMLInputElement>("theme-light");
-/** The theme this window is showing, which with "system" is the Windows theme. */
-const lightScheme = window.matchMedia("(prefers-color-scheme: light)");
+const themeEl = byId<HTMLDivElement>("theme");
+const uiScaleEl = byId<HTMLInputElement>("ui-scale");
+const uiScaleValueEl = byId<HTMLOutputElement>("ui-scale-value");
+const uiScaleResetEl = byId<HTMLButtonElement>("ui-scale-reset");
 const statusEl = byId<HTMLParagraphElement>("status");
-const diagramEl = byId<HTMLDivElement>("levels-diagram");
 const versionEl = byId<HTMLSpanElement>("version");
 const resetEl = byId<HTMLButtonElement>("reset");
-const hiddenBodyEl = byId<HTMLDivElement>("hidden-body");
-const hiddenHintEl = byId<HTMLSpanElement>("hidden-hint");
-const hiddenRevealEl = byId<HTMLButtonElement>("hidden-reveal");
 const retroSignedInEl = byId<HTMLDivElement>("retro-signed-in");
 const retroUserEl = byId<HTMLSpanElement>("retro-user");
 const retroDisconnectEl = byId<HTMLButtonElement>("retro-disconnect");
@@ -95,19 +72,12 @@ const rockstarSignedOutEl = byId<HTMLDivElement>("rockstar-signed-out");
 const rockstarHintEl = byId<HTMLSpanElement>("rockstar-hint");
 const rockstarConnectEl = byId<HTMLButtonElement>("rockstar-connect");
 
-/** Levels drawn last time, so an added level can drop into place. */
-let drawn: { trophy: number; recent: number; perRow: number } | null = null;
-
 let statusTimer: number | undefined;
-
-/** The hidden games while Windows Hello's verification lasts, or null while they are out of sight. */
-let hiddenGames: HiddenGame[] | null = null;
-let hiddenLockTimer: number | undefined;
-/** The backend lets hidden games be shown again for five minutes after Windows Hello. */
-const HIDDEN_UNLOCK_MS = 5 * 60 * 1000;
 
 /** Whether the scale slider is held down. */
 let draggingScale = false;
+/** Whether the UI size slider is held down. */
+let draggingUiScale = false;
 /** Whether a resize is on its way to the shelf, and the newest scale to send after it. */
 let sendingScale = false;
 let queuedScale: number | null = null;
@@ -119,44 +89,21 @@ function showStatus(text: string) {
   statusTimer = window.setTimeout(() => (statusEl.hidden = true), 5000);
 }
 
-function showScale(scale: number) {
-  scaleValueEl.textContent = `${Math.round(scale * 100)}%`;
-  const min = Number(scaleEl.min);
-  const max = Number(scaleEl.max);
-  const fill = max > min ? ((scale - min) / (max - min)) * 100 : 0;
-  scaleEl.style.setProperty("--fill", `${fill}%`);
+/** Shows a slider's value as a percentage, and fills its track up to the thumb. */
+function showRange(slider: HTMLInputElement, output: HTMLOutputElement, value: number) {
+  output.textContent = `${Math.round(value * 100)}%`;
+  const min = Number(slider.min);
+  const max = Number(slider.max);
+  const fill = max > min ? ((value - min) / (max - min)) * 100 : 0;
+  slider.style.setProperty("--fill", `${fill}%`);
 }
 
-function level(trophy: boolean, isNew: boolean, perRow: number): HTMLElement {
-  const row = document.createElement("div");
-  row.className = `dlevel${trophy ? " trophy" : ""}${isNew ? " new" : ""}`;
-  const slabs = document.createElement("div");
-  slabs.className = "dslabs";
-  for (let i = 0; i < perRow; i++) {
-    const slab = document.createElement("span");
-    slab.className = "dslab acrylic";
-    slabs.append(slab);
-  }
-  const rail = document.createElement("div");
-  rail.className = "drail";
-  row.append(slabs, rail);
-  return row;
-}
-
-/** Draws the shelf's levels as the shelf stacks them: trophy rails above recent rails. */
-function drawLevels(trophy: number, recent: number, perRow: number) {
-  const before = drawn;
-  drawn = { trophy, recent, perRow };
-  if (before && before.trophy === trophy && before.recent === recent && before.perRow === perRow) return;
-  const rows: HTMLElement[] = [];
-  // A new trophy level appears at the bottom of the trophy rails, a new recent level at the top of the recents.
-  for (let i = 0; i < trophy; i++) rows.push(level(true, !!before && i >= before.trophy, perRow));
-  for (let i = 0; i < recent; i++) rows.push(level(false, !!before && recent > before.recent && i === 0, perRow));
-  diagramEl.replaceChildren(...rows);
-}
+const showScale = (scale: number) => showRange(scaleEl, scaleValueEl, scale);
+const showUiScale = (scale: number) => showRange(uiScaleEl, uiScaleValueEl, scale);
 
 function render(view: SettingsView) {
-  const main = new Option("Main display", "");
+  // Follows Windows' main display, whichever that is; the displays below pin the shelf to one.
+  const main = new Option("Follow main display", "");
   displayEl.replaceChildren(main, ...view.displays.map((d) => new Option(d.label, d.name)));
   displayEl.value = view.display;
   scaleEl.min = String(view.minScale);
@@ -168,93 +115,22 @@ function render(view: SettingsView) {
     showScale(view.scale);
   }
   scaleResetEl.disabled = view.scaleIsDefault;
-  trophyRowsEl.value = String(view.trophyRows);
-  recentRowsEl.value = String(view.rows);
-  totalEl.textContent = `${view.rows + view.trophyRows} / ${view.maxLevels}`;
-  perRowEl.value = String(view.perRow);
-  perRowHintEl.textContent = `Achievements on each level, from ${view.minPerRow} to ${view.maxPerRow}.`;
-  drawLevels(view.trophyRows, view.rows, view.perRow);
-  trophyAddEl.disabled = !view.canAddRow;
-  recentAddEl.disabled = !view.canAddRow;
-  trophyRemoveEl.disabled = !view.canRemoveTrophyRow;
-  recentRemoveEl.disabled = !view.canRemoveRecentRow;
-  perRowAddEl.disabled = view.perRow >= view.maxPerRow;
-  perRowRemoveEl.disabled = view.perRow <= view.minPerRow;
   onTopEl.checked = view.onTop;
   autostartEl.checked = view.autostart;
   showTheme(view.theme);
+  uiScaleEl.min = String(view.minUiScale);
+  uiScaleEl.max = String(view.maxUiScale);
+  if (!draggingUiScale) {
+    uiScaleEl.value = String(view.uiScale);
+    showUiScale(view.uiScale);
+  }
+  uiScaleResetEl.disabled = view.uiScale === 1;
 }
 
-/**
- * The hidden games section. Until Windows Hello verifies the user it looks the same whether or
- * not any game is hidden; after, it lists them.
- */
-function drawHidden() {
-  for (const row of hiddenBodyEl.querySelectorAll(".hidden-game")) row.remove();
-  if (!hiddenGames) {
-    hiddenHintEl.textContent = "Games you hid in the trophy picker. Seeing them asks for your Windows PIN, face or fingerprint.";
-  } else if (hiddenGames.length) {
-    hiddenHintEl.textContent = "Show a game to put it back in the trophy picker.";
-  } else {
-    hiddenHintEl.textContent = "No games are hidden. Open a game in the trophy picker and choose Hide game to leave it out.";
-  }
-  hiddenRevealEl.textContent = hiddenGames ? "Hide list" : "Show hidden games";
-  for (const game of hiddenGames ?? []) {
-    const row = document.createElement("div");
-    row.className = "setting hidden-game";
-    const label = document.createElement("span");
-    label.className = "setting-text setting-label";
-    label.textContent = game.name;
-    const show = document.createElement("button");
-    show.className = "btn";
-    show.type = "button";
-    show.textContent = "Show in picker";
-    show.setAttribute("aria-label", `Show ${game.name} in the trophy picker`);
-    show.addEventListener("click", async () => {
-      show.disabled = true;
-      try {
-        hiddenGames = await invoke<HiddenGame[]>("show_hidden_game", { gameKey: game.key });
-        drawHidden();
-        showStatus(`${game.name} is back in the trophy picker.`);
-      } catch (err) {
-        // The verification ran out: the list goes out of sight until verified again.
-        lockHidden();
-        showStatus(String(err));
-      }
-    });
-    row.append(label, show);
-    hiddenBodyEl.append(row);
-  }
-}
-
-/** Puts the hidden games out of sight, here and in the backend. */
-function lockHidden() {
-  window.clearTimeout(hiddenLockTimer);
-  if (hiddenGames) void invoke("lock_hidden_games").catch(() => {});
-  hiddenGames = null;
-  drawHidden();
-}
-
-hiddenRevealEl.addEventListener("click", async () => {
-  if (hiddenGames) return lockHidden();
-  hiddenRevealEl.disabled = true;
-  try {
-    hiddenGames = await invoke<HiddenGame[]>("hidden_games");
-    window.clearTimeout(hiddenLockTimer);
-    hiddenLockTimer = window.setTimeout(lockHidden, HIDDEN_UNLOCK_MS);
-    drawHidden();
-  } catch (err) {
-    if (String(err) !== "Windows Hello was cancelled.") showStatus(String(err));
-  } finally {
-    hiddenRevealEl.disabled = false;
-  }
-});
-
-/** While matching Windows, the light switch shows the Windows theme and can't be changed. */
 function showTheme(theme: Theme) {
-  themeSystemEl.checked = theme === "system";
-  themeLightEl.disabled = theme === "system";
-  themeLightEl.checked = theme === "system" ? lightScheme.matches : theme === "light";
+  for (const button of themeEl.querySelectorAll<HTMLButtonElement>("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.theme === theme));
+  }
 }
 
 async function call(command: string, args: Record<string, unknown>) {
@@ -267,14 +143,8 @@ async function call(command: string, args: Record<string, unknown>) {
   }
 }
 
-const changeRows = (trophy: boolean, add: boolean) => () => void call("change_shelf_rows", { trophy, add });
-trophyAddEl.addEventListener("click", changeRows(true, true));
-trophyRemoveEl.addEventListener("click", changeRows(true, false));
-recentAddEl.addEventListener("click", changeRows(false, true));
-recentRemoveEl.addEventListener("click", changeRows(false, false));
-const changePerRow = (add: boolean) => () => void call("change_shelf_per_row", { add });
-perRowAddEl.addEventListener("click", changePerRow(true));
-perRowRemoveEl.addEventListener("click", changePerRow(false));
+// The shelf's levels are set in the picker, beside the trophies on them.
+trophyOpenEl.addEventListener("click", () => void invoke("open_trophy_picker").catch((err) => showStatus(String(err))));
 displayEl.addEventListener("change", () => void call("set_shelf_display", { name: displayEl.value }));
 /** Resizes the shelf, one resize at a time; scales picked meanwhile collapse to the newest. */
 async function sendScale(scale: number) {
@@ -302,20 +172,25 @@ scaleEl.addEventListener("input", () => {
 });
 scaleEl.addEventListener("pointerdown", () => (draggingScale = true));
 scaleResetEl.addEventListener("click", () => void call("reset_shelf_scale", {}));
+// The window zooms when the UI size slider is let go rather than as it moves, since zooming
+// the window under the pointer would move the slider away from it mid-drag.
+uiScaleEl.addEventListener("input", () => showUiScale(uiScaleEl.valueAsNumber));
+uiScaleEl.addEventListener("change", () => void call("set_app_ui_scale", { scale: uiScaleEl.valueAsNumber }));
+uiScaleEl.addEventListener("pointerdown", () => (draggingUiScale = true));
+uiScaleResetEl.addEventListener("click", () => void call("set_app_ui_scale", { scale: 1 }));
 for (const type of ["pointerup", "pointercancel"]) {
-  window.addEventListener(type, () => (draggingScale = false));
+  window.addEventListener(type, () => {
+    draggingScale = false;
+    draggingUiScale = false;
+  });
 }
+uiScaleControls();
 onTopEl.addEventListener("change", () => void call("set_keep_on_top", { value: onTopEl.checked }));
 autostartEl.addEventListener("change", () => void call("set_start_with_windows", { value: autostartEl.checked }));
-// Turning off "Match Windows" keeps the theme on screen, so nothing flips.
-const pickedTheme = (): Theme => (themeLightEl.checked ? "light" : "dark");
-themeSystemEl.addEventListener("change", () =>
-  void call("set_app_theme", { theme: themeSystemEl.checked ? "system" : pickedTheme() }),
-);
-themeLightEl.addEventListener("change", () => void call("set_app_theme", { theme: pickedTheme() }));
-lightScheme.addEventListener("change", () => {
-  if (themeSystemEl.checked) themeLightEl.checked = lightScheme.matches;
-});
+for (const button of themeEl.querySelectorAll<HTMLButtonElement>("button")) {
+  button.addEventListener("click", () => void call("set_app_theme", { theme: button.dataset.theme as Theme }));
+}
+slidingSeg(themeEl);
 
 // Resetting takes a second click within a few seconds, so a stray click changes nothing.
 const RESET_ARMED_FOR = 4000;
@@ -525,13 +400,21 @@ invoke<RockstarAccount | null>("rockstar_account")
   .then(showRockstar)
   .catch(() => showRockstar(null));
 
-drawHidden();
-// A game hidden in the picker meanwhile isn't in the list, so it goes out of sight until verified again.
-listen("hidden-games-locked", () => {
-  window.clearTimeout(hiddenLockTimer);
-  hiddenGames = null;
-  drawHidden();
+/* Steam Community: signed in from the exporter to post shelves; only signing out is offered here. */
+const steamCommunityEl = byId<HTMLDivElement>("steam-community-signed-in");
+const steamCommunityDisconnectEl = byId<HTMLButtonElement>("steam-community-disconnect");
+steamCommunityDisconnectEl.addEventListener("click", async () => {
+  try {
+    await invoke("steam_community_disconnect");
+    steamCommunityEl.hidden = true;
+  } catch (err) {
+    showStatus(String(err));
+  }
 });
+invoke<boolean>("steam_community_signed_in")
+  .then((signedIn) => (steamCommunityEl.hidden = !signedIn))
+  .catch(() => (steamCommunityEl.hidden = true));
+
 // Changes made from the tray menu.
 listen<SettingsView>("settings-changed", (event) => render(event.payload));
 invoke<SettingsView>("get_settings").then(render).catch((err) => showStatus(String(err)));

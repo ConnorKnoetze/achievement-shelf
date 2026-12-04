@@ -23,7 +23,10 @@ tauri-plugin-updater = "2"
 sha2 = "0.10"
 getrandom = "0.3"
 zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+# Animated exports (src/animated.rs): one palette for every frame, written frame by frame.
+gif = "0.14"
+color_quant = "1.1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 roxmltree = "0.20"
 tauri-plugin-dialog = "2"
@@ -66,3 +69,7 @@ zune-core = { opt-level = 3 }
 crc32fast = { opt-level = 3 }
 simd-adler32 = { opt-level = 3 }
 miniz_oxide = { opt-level = 3 }
+# Animated exports (src/animated.rs) decode, quantise and encode every frame of a GIF.
+gif = { opt-level = 3 }
+color_quant = { opt-level = 3 }
+weezl = { opt-level = 3 }

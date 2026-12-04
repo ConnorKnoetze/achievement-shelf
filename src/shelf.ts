@@ -131,9 +131,42 @@ function certificate(item: ShelfItem): { children: HTMLElement[]; hasBanner: boo
   return { children, hasBanner: Boolean(banner) };
 }
 
+/*
+ * The shelf's gestures can't be seen, so the certificate names them at its foot until the user
+ * has carried a slab or right-clicked one; after that it is left off for good.
+ */
+const GESTURES_KEY = "shelf-gestures-learned";
+let gesturesLearned = (() => {
+  try {
+    return localStorage.getItem(GESTURES_KEY) === "1";
+  } catch {
+    return false;
+  }
+})();
+
+function learnGestures() {
+  if (gesturesLearned) return;
+  gesturesLearned = true;
+  try {
+    localStorage.setItem(GESTURES_KEY, "1");
+  } catch {
+    // The hint shows again next time, which does no harm.
+  }
+}
+
+function gestureHint(anchor: HTMLElement): HTMLElement | null {
+  if (gesturesLearned) return null;
+  const text = trophyOf.has(anchor)
+    ? "Drag to move it. Right-click it to remove it."
+    : "Drag it out of the shelf to share it.";
+  return el("p", "cert-hint", text);
+}
+
 function showTooltip(item: ShelfItem, anchor: HTMLElement) {
   tooltipAnchor = anchor;
   const { children, hasBanner } = certificate(item);
+  const hint = gestureHint(anchor);
+  if (hint) children.push(hint);
   tooltipEl.classList.toggle("has-banner", hasBanner);
   tooltipEl.replaceChildren(...children);
   tooltipEl.hidden = false;
@@ -217,7 +250,7 @@ function wheelItems(trophy: ShelfItem | undefined): RadialItem[] {
   return [
     { label: "Refresh", short: "Refresh", icon: RADIAL_ICONS.refresh, run: shelfAction("refresh") },
     { label: "Choose trophies", short: "Trophies", icon: RADIAL_ICONS.trophies, run: shelfAction("choose_trophies") },
-    { label: "Export shelf pictures", short: "Export", icon: RADIAL_ICONS.export, run: shelfAction("export") },
+    { label: "Export or post to Steam", short: "Export", icon: RADIAL_ICONS.export, run: shelfAction("export") },
     { label: "Settings", short: "Settings", icon: RADIAL_ICONS.settings, run: shelfAction("settings") },
     { label: "Quit", short: "Quit", icon: RADIAL_ICONS.quit, danger: true, run: shelfAction("quit") },
     {
@@ -242,7 +275,9 @@ shelvesEl.addEventListener("pointerdown", (event) => {
   hideTooltip();
   resetTilt();
   const slot = (event.target as Element).closest<HTMLElement>(".slot");
-  openRadial(event, wheelItems((slot && trophyOf.get(slot)) ?? undefined), { onOpen: reportHitRect, onClose: reportHitRect });
+  const trophy = (slot && trophyOf.get(slot)) ?? undefined;
+  if (trophy) learnGestures();
+  openRadial(event, wheelItems(trophy), { onOpen: reportHitRect, onClose: reportHitRect });
 });
 
 /*
@@ -521,6 +556,7 @@ function startDrag(event: PointerEvent, slot: HTMLElement) {
 
 /** Picks the dragged slab up: a copy of it follows the pointer, from (`x`, `y`). */
 function liftSlab(d: Drag, x: number, y: number) {
+  learnGestures();
   hideTooltip();
   resetTilt();
   glared = null; // Carried off, so it sweeps again when next lifted.
@@ -592,7 +628,7 @@ function settleGhost(d: Drag) {
 /*
  * Dragging a trophy off the shelf turns it into an image file the OS carries on, so it can be
  * dropped into a chat app such as Discord, or anywhere else that takes image files. The image
- * is the slab standing on its rail beside its certificate. It is prepared when the trophy is
+ * is the slab beside its certificate. It is prepared when the trophy is
  * first picked up (see `prepareShare`), so it is usually ready by the time the pointer leaves the
  * shelf, and kept for later drags.
  */
@@ -616,7 +652,7 @@ function shareCard(slab: HTMLElement, item: ShelfItem): HTMLElement {
   const stand = el("div", "share-stand");
   const seat = el("div", "share-slab");
   seat.append(slab);
-  stand.append(seat, el("div", "rail share-rail"), el("div", "share-mark", "Achievement Shelf"));
+  stand.append(seat, el("div", "share-mark", "Achievement Shelf"));
   const { children, hasBanner } = certificate(item);
   const cert = el("div", hasBanner ? "tooltip share-cert has-banner" : "tooltip share-cert");
   cert.append(...children);

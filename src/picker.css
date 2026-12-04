@@ -10,6 +10,21 @@ body {
   flex-direction: column;
 }
 
+/*
+ * The whole window scrolls as one page: the shelf plate scrolls away with the bin, the bar
+ * (filters and the status slip) sticks to the top, and once the plate is out of sight the
+ * Shelf button can slide it back down over the bin as a tray. picker.ts keeps two lengths
+ * here: --stuck-h, how much is stuck at the top (the bar, and the tray while it is out), and
+ * --bin-h, the window's height under that.
+ */
+.page {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 /* Everything sits in one capped column, so a maximised window doesn't sprawl. */
 .wrap {
   width: 100%;
@@ -26,6 +41,21 @@ body {
   box-shadow: 0 1px 0 var(--line), 0 10px 18px -12px rgba(0, 0, 0, 0.7);
   position: relative;
   z-index: 2;
+}
+
+/* Out as a tray: the plate keeps its place in the page (so nothing under it moves) but sticks
+   to the top of the window, over the bin, and slides down into view from above it. */
+.bench.tray {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  box-shadow: 0 1px 0 var(--line), 0 18px 30px -14px rgba(0, 0, 0, 0.85);
+  transform: translateY(-100%);
+  transition: transform 0.3s var(--lift);
+}
+
+.bench.tray.out {
+  transform: none;
 }
 
 .bench-head {
@@ -57,6 +87,230 @@ body {
   font-size: 20px;
 }
 
+/* The trophy rails, with the drawing of the whole shelf beside them. */
+.plate-body {
+  display: flex;
+  align-items: flex-end;
+  gap: 24px;
+}
+
+.plate-body .rails {
+  flex: 1;
+  min-width: 0;
+}
+
+/*
+ * The drawing of the whole shelf (src/miniature.ts), stacked bottom up like the shelf on a
+ * sunken well of the plate: recent levels on the floor, brass trophy levels above, and the room
+ * still free as faint rails. Levels line up on the right and widen leftward, as the shelf does
+ * in the screen's bottom-right corner. Its handles are pill tabs: on the right, the trophy tab
+ * sits on the top of the brass levels and the recent tab hangs from the top of the recents; the
+ * width tab hangs under the levels' left end. Held or focused, a tab takes the divider card, as
+ * any active control does.
+ */
+.plan {
+  position: relative;
+  flex: none;
+  margin-top: 14px;
+  /* The left padding holds half the width tab when the levels reach their widest. */
+  padding: 26px 128px 34px 46px;
+  border-radius: 6px;
+  background: var(--bench);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.7);
+  touch-action: none;
+  user-select: none;
+}
+
+.plan-caption {
+  position: absolute;
+  top: 8px;
+  left: 14px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.plan-stage {
+  position: relative;
+  width: calc(var(--slots) * var(--slot) + 6px);
+  height: calc(var(--levels) * var(--pitch));
+}
+
+.plan-levels {
+  position: absolute;
+  inset: 0;
+}
+
+.plan-level {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: var(--pitch);
+}
+
+.plan-slabs {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  display: flex;
+  gap: 3px;
+}
+
+/* A tiny slab: card stock on recents, a brass label on trophies. */
+.plan-slab {
+  width: 10px;
+  height: 11px;
+  border-radius: 1.5px;
+  background: linear-gradient(to bottom, var(--card) 0 3px, #2b2f35 3px);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3);
+  transition: opacity 0.12s ease-out;
+}
+
+.plan-level.trophy .plan-slab {
+  background: linear-gradient(to bottom, var(--brass) 0 3px, #2b2f35 3px);
+}
+
+/* Room to widen: the slots a level could still hold, barely there. */
+.plan-slab.spare {
+  opacity: 0.12;
+}
+
+.plan-rail {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: var(--rail);
+  height: 4px;
+  border-radius: 1px;
+  background: linear-gradient(to bottom, var(--rail-top) 0 1px, var(--rail-face) 1px);
+  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.6);
+  transition: width 0.12s ease-out;
+}
+
+.plan-level.trophy .plan-rail {
+  background: linear-gradient(to bottom, var(--rail-top) 0 1px, var(--rail-face) 1px 2px, var(--brass) 2px);
+}
+
+/* Free room: a dashed outline of a rail not yet put up. */
+.plan-level.room .plan-rail {
+  height: 0;
+  border-top: 1px dashed rgba(255, 255, 255, 0.14);
+  background: none;
+  box-shadow: none;
+}
+
+/* The left end of the levels, which the width tab hangs from. */
+.plan-width-bar {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  margin-left: -2px;
+  background: rgba(255, 255, 255, 0.18);
+  transition:
+    left 0.12s ease-out,
+    height 0.12s ease-out;
+}
+
+.plan-tab {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--bench);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  transition:
+    bottom 0.12s ease-out,
+    left 0.12s ease-out,
+    background-color 0.12s ease-out,
+    color 0.12s ease-out;
+}
+
+.plan-tab .figure {
+  color: var(--text);
+  font-size: 15px;
+}
+
+/* A printed swatch says which levels a tab moves: brass for trophies, card stock for recents. */
+.plan-tab-trophy::before,
+.plan-tab-recent::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  margin-right: 2px;
+  border-radius: 2px;
+  background: var(--brass);
+}
+
+.plan-tab-recent::before {
+  background: var(--card);
+}
+
+/* The trophy tab stands on the top of the trophy levels, the recent tab hangs from the top of
+   the recents (under the floor when there are none), so the two never overlap. */
+.plan-tab-trophy,
+.plan-tab-recent {
+  left: calc(100% + 12px);
+  cursor: ns-resize;
+}
+
+.plan-tab-trophy {
+  transform: translateY(0);
+}
+
+.plan-tab-recent {
+  transform: translateY(100%);
+}
+
+.plan-tab-width {
+  top: calc(100% + 8px);
+  transform: translateX(-50%);
+  cursor: ew-resize;
+}
+
+.plan-tab:hover,
+.plan-tab.held,
+.plan-tab:focus-visible {
+  border-color: var(--divider);
+  background: var(--divider);
+  color: var(--on-divider);
+}
+
+.plan-tab:hover .figure,
+.plan-tab.held .figure,
+.plan-tab:focus-visible .figure {
+  color: var(--on-divider);
+}
+
+.plan-tab:focus-visible {
+  outline: 2px solid var(--divider);
+  outline-offset: 2px;
+}
+
+.plan.holding,
+.plan.holding * {
+  cursor: inherit;
+}
+
+.plan.holding:has(.plan-tab-width.held) {
+  cursor: ew-resize;
+}
+
+.plan.holding:has(.plan-tab-trophy.held, .plan-tab-recent.held) {
+  cursor: ns-resize;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plan *,
+  .plan *::before {
+    transition: none;
+  }
+}
+
 /* The trophy levels, stacked top first as on the shelf. */
 .rails {
   position: relative;
@@ -68,6 +322,9 @@ body {
   margin-top: 14px;
   padding-top: 10px;
   overflow-y: auto;
+  transition:
+    max-height 0.25s var(--lift),
+    margin-top 0.25s var(--lift);
 }
 
 /* Sized for the shelf's slabs per rail (--per-row), set from the picker's data. */
@@ -234,8 +491,33 @@ body {
   height: 44px;
 }
 
+/* The picker's slabs are small, so the platinum strip is printed a size up to stay legible. */
+.pslab .platinum-band {
+  height: 10px;
+  font-size: 7.5px;
+}
 
-/* The filter bar: what the bin shows, in two rows of pills. */
+
+/* The filter bar: one row (view, search, Filters, sort). The filters that are on show as
+   chips under it; the rest wait in the Filters panel. */
+/* Stuck to the top of the window, under the tray while it is out. */
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--ground);
+  transition: top 0.3s var(--lift);
+}
+
+.page.tray-out .bar {
+  top: var(--tray-h, 0px);
+}
+
+/* Room under the status slip, as the bin's own spacing gave it before it scrolled. */
+.bar:has(#status:not([hidden])) {
+  padding-bottom: 10px;
+}
+
 .filters {
   flex: none;
   padding: 12px 0;
@@ -260,22 +542,191 @@ body {
   max-width: 360px;
 }
 
+.filter-toggle {
+  padding-left: 12px;
+}
+
+/* Shown once the plate has folded away: opens it again, like pulling out a tray. Set apart
+   from the filter controls in the shelf's brass, so it is easy to find. */
+.shelf-toggle {
+  margin-left: auto;
+  padding-left: 12px;
+  border-color: var(--brass-dark);
+  background: var(--brass);
+  color: var(--on-brass);
+  box-shadow: 0 6px 14px -8px rgba(0, 0, 0, 0.8);
+  animation: panel-in 0.2s var(--lift);
+}
+
+.shelf-toggle:hover:not(:disabled) {
+  border-color: var(--brass-dark);
+  background: color-mix(in srgb, var(--brass) 85%, #fff);
+}
+
+.shelf-toggle:active:not(:disabled) {
+  background: color-mix(in srgb, var(--brass) 85%, #000);
+}
+
+.shelf-toggle:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 2px;
+}
+
+.shelf-toggle[hidden] {
+  display: none;
+}
+
+.shelf-toggle svg {
+  transition: transform 0.25s var(--lift);
+}
+
+.shelf-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.filter-toggle[aria-expanded="true"] {
+  border-color: var(--line-hover);
+  background: var(--panel-hover);
+}
+
+/* How many filters are on, printed on a lilac divider tab. */
+.filter-count {
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--divider);
+  color: var(--on-divider);
+  font: 700 13px/1 var(--label-face);
+  font-variant-numeric: tabular-nums;
+}
+
+.filter-count[hidden] {
+  display: none;
+}
+
 .sort {
   position: relative;
   margin-left: auto;
 }
 
-/* With every launcher offered, the launcher bar is wider than a small window: it keeps to the
-   row and scrolls sideways, fading at its edge while more is hidden. */
-#launchers {
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: none;
-  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+.active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
 }
 
-#launchers.at-end {
-  mask-image: none;
+.active-filters[hidden] {
+  display: none;
+}
+
+/* A filter that is on, which a click takes off. */
+.chip-active {
+  padding: 0 8px 0 12px;
+  border-color: var(--divider);
+  background: var(--divider);
+  color: var(--on-divider);
+}
+
+.chip-active svg {
+  width: 12px;
+  height: 12px;
+}
+
+.chip-active:hover {
+  background: color-mix(in srgb, var(--divider) 82%, var(--text));
+}
+
+/* The Filters panel: the shop's back-counter card, opened under its button. */
+.filter-panel {
+  position: fixed;
+  inset: auto;
+  width: min(420px, calc(100vw - 24px));
+  margin: 0;
+  padding: 6px 18px 18px;
+  overflow-y: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 10px 24px -4px rgba(0, 0, 0, 0.55);
+}
+
+.filter-panel:popover-open {
+  animation: panel-in 0.2s var(--lift);
+}
+
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.panel-section {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 14px;
+}
+
+.panel-section[hidden] {
+  display: none;
+}
+
+.panel-section + .panel-section {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.panel-title {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--muted);
+  font: 700 13px/1 var(--label-face);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.panel-hint {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.hidden-list {
+  flex: 1 0 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.hidden-list[hidden] {
+  display: none;
+}
+
+.hidden-game {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.hidden-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .chips {
@@ -322,19 +773,29 @@ body {
 }
 
 #status {
+  display: flex;
+  align-items: center;
+  gap: 14px;
   width: calc(100% - 48px);
   max-width: 1192px;
   margin: 10px auto 0;
 }
 
-/* The bin scrolls under the shelf plate and the filters. Its height sizes the divider rail. */
+#status[hidden] {
+  display: none;
+}
+
+/* Undo, printed on the slip in its own ink. */
+#status .link {
+  margin-left: auto;
+  color: var(--ink);
+  text-decoration-color: var(--ink-muted);
+}
+
+/* The bin scrolls under the bar with the rest of the page. */
 .list {
   /* Positioned, so section offsets (the divider rail's jumps) are measured inside it. */
   position: relative;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  container-type: size;
 }
 
 .empty {
@@ -375,15 +836,16 @@ body {
    out; letters with no games stay unprinted. */
 .dividers {
   position: sticky;
-  top: 0;
+  top: var(--stuck-h, 0px);
   flex: none;
   align-self: flex-start;
   display: flex;
   flex-direction: column;
   gap: 2px;
   width: 38px;
-  height: min(calc(100cqh - 24px), 27 * 26px);
+  height: min(calc(var(--bin-h, 100vh) - 24px), 27 * 26px);
   margin-top: 16px;
+  transition: top 0.3s var(--lift);
 }
 
 .divider-tab {
@@ -441,15 +903,14 @@ body {
   outline-offset: -2px;
 }
 
-/* A short bin can't hold all 27 cards: the empty letters step out, so every live one fits. */
-@container (max-height: 400px) {
-  .divider-tab:disabled {
-    display: none;
-  }
+/* A short bin can't hold all 27 cards: the empty letters step out, so every live one fits.
+   picker.ts marks the page short when the window under the bar is 400px or less. */
+.page.short-bin .divider-tab:disabled {
+  display: none;
+}
 
-  .divider-tab {
-    font-size: 12px;
-  }
+.page.short-bin .divider-tab {
+  font-size: 12px;
 }
 
 .crate {
@@ -823,42 +1284,25 @@ body {
     width: calc(100% - 28px);
   }
 
-  .hint,
-  .stepper-label {
+  .hint {
     display: none;
   }
 
-  /* Narrow windows keep each filter row on one line and let it scroll sideways, so the
-     bin stays in view. */
-  .filter-row,
-  .chips {
-    flex-wrap: nowrap;
+  /* The drawing of the shelf goes under the rails, so they keep the plate's width. */
+  .plate-body {
+    flex-direction: column;
+    align-items: stretch;
   }
 
-  .filter-row {
-    overflow-x: auto;
-    scrollbar-width: none;
-    /* The fading edge says the row carries on past the window. */
-    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  .plan {
+    align-self: center;
   }
 
-  .filter-row.at-end {
-    mask-image: none;
-  }
-
-  .filter-row > * {
-    flex: none;
-  }
-
-  /* The whole row scrolls here, so the launcher bar needn't scroll on its own. */
-  #launchers {
-    max-width: none;
-    overflow-x: visible;
-    mask-image: none;
-  }
-
+  /* The search takes its own line, under the view switch, Filters and sort. */
   .search-field {
-    width: 180px;
+    order: 1;
+    flex-basis: 100%;
+    max-width: none;
   }
 
   .crate-layout {
@@ -901,4 +1345,18 @@ body {
     margin: 12px auto;
     gap: 8px;
   }
+}
+
+/* The launcher bar: one sliding switch on its own line, scrolling sideways when it is wider
+   than the window, with a fade at its right edge while more is hidden. */
+#launchers {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+
+#launchers.at-end {
+  mask-image: none;
 }

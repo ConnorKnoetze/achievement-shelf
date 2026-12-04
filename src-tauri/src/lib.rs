@@ -11,6 +11,7 @@ pub mod ubisoft;
 pub mod xbox;
 
 mod accounts;
+mod animated;
 mod browser;
 mod exophase;
 mod game_shelves;
@@ -48,7 +49,10 @@ use psn::Psn;
 use rarity::RarityCache;
 use retro::Retro;
 use rockstar::Rockstar;
-use settings::{Settings, Theme, TrophyKey, MAX_LEVELS, MAX_PER_ROW, MAX_SCALE, MIN_PER_ROW, MIN_SCALE};
+use settings::{
+    Settings, Theme, TrophyKey, DEFAULT_UI_SCALE, MAX_LEVELS, MAX_PER_ROW, MAX_SCALE, MAX_UI_SCALE, MIN_PER_ROW, MIN_SCALE,
+    MIN_UI_SCALE, UI_SCALE_STEP,
+};
 use steam::SteamPaths;
 use ubisoft::UbisoftPaths;
 use xbox::Xbox;
@@ -117,9 +121,13 @@ struct AppState {
     psn: psn::Waker,
     /// Wakes the thread that syncs Rockstar Games.
     rockstar: rockstar::Waker,
-    /// Until when the settings window may show hidden games again, after Windows Hello
-    /// verified the user (`hidden_games`).
+    /// Until when the picker may show hidden games again, after Windows Hello verified the
+    /// user (`hidden_games`).
     hidden_unlocked_until: Mutex<Option<Instant>>,
+    /// The trophy levels the last `clear_trophies` took off, for `undo_clear_trophies`.
+    cleared_trophies: Mutex<Option<Vec<Vec<TrophyKey>>>>,
+    /// The game keys the last `hide_game` hid and when, for `undo_hide_game`.
+    last_hidden: Mutex<Option<(Vec<String>, Instant)>>,
 }
 
 impl AppState {
@@ -189,14 +197,12 @@ struct PickerData {
     launchers: Vec<Source>,
     /// Trophies on each rail of the shelf.
     per_row: usize,
-    /// Trophy levels on the shelf, and whether the picker can add or remove one.
+    /// Trophy levels on the shelf.
     trophy_rows: usize,
-    can_add_trophy_row: bool,
-    can_remove_trophy_row: bool,
     /// Every saved trophy level, top first, including any past `trophy_rows`.
     trophies: Vec<Vec<TrophyKey>>,
     /// Achievements of games the user hid are left out, apart from those on the trophy shelf.
-    /// Nothing tells whether any game is hidden: only the settings window lists them, after
+    /// Nothing tells whether any game is hidden: only the picker lists them, after
     /// Windows Hello.
     items: Vec<PickerItem>,
     /// Banner URLs (templates, for GOG) from the launchers' files, keyed by [`game_key`],
@@ -457,7 +463,7 @@ async fn banners(
 
 #[tauri::command]
 async fn get_shelf(state: State<'_, AppState>) -> Result<Shelf, String> {
-    let (rows, trophy_rows, per_row, recent_capacity, trophy_levels, trophy_full) = {
+    let (rows, trophy_rows, per_row, recent_capacity, trophy_levels, trophy_full, hidden_games) = {
         let settings = state.settings.lock().unwrap();
         (
             settings.rows,
@@ -466,6 +472,7 @@ async fn get_shelf(state: State<'_, AppState>) -> Result<Shelf, String> {
             settings.recent_capacity(),
             settings.shown_trophy_levels(),
             settings.full_trophy_levels(),
+            settings.hidden_games.iter().cloned().collect::<HashSet<String>>(),
         )
     };
 
@@ -480,6 +487,9 @@ async fn get_shelf(state: State<'_, AppState>) -> Result<Shelf, String> {
         .collect();
     let level_sizes: Vec<usize> = found.iter().map(Vec::len).collect();
     let mut trophies: Vec<Achievement> = found.into_iter().flatten().collect();
+    // Games the user hid stay out of the recent levels, which they didn't choose; a trophy they
+    // put on the shelf themselves is still shown.
+    recent.retain(|a| !hidden_games.contains(&a.game_key()));
     recent.truncate(recent_capacity);
 
     let shown: Vec<&Achievement> = recent.iter().chain(&trophies).collect();
@@ -544,8 +554,6 @@ async fn get_unlocked(state: State<'_, AppState>) -> Result<PickerData, String> 
         launchers,
         per_row: settings.per_row,
         trophy_rows: settings.trophy_rows,
-        can_add_trophy_row: settings.can_add_row(),
-        can_remove_trophy_row: settings.can_remove_trophy_row(),
         trophies: settings.trophy_levels,
         items,
         covers,
@@ -612,31 +620,57 @@ fn move_trophies(app: AppHandle, state: State<'_, AppState>, levels: Vec<Vec<Tro
 }
 
 /// Hides a game from the picker: every launcher's copy of it, for a game the picker lists once
-/// for several launchers. Showing it again takes Windows Hello, in the settings window.
+/// for several launchers. Showing it again takes Windows Hello, in the picker's filters, or
+/// `undo_hide_game` right after.
 #[tauri::command]
 fn hide_game(app: AppHandle, state: State<'_, AppState>, game_keys: Vec<String>) {
     {
         let mut settings = state.settings.lock().unwrap();
-        for game_key in game_keys {
-            settings.set_game_hidden(game_key, true);
+        for game_key in &game_keys {
+            settings.set_game_hidden(game_key.clone(), true);
         }
         settings.save(&state.settings_path);
     }
+    *state.last_hidden.lock().unwrap() = Some((game_keys, Instant::now()));
     let _ = app.emit(watch::UPDATED_EVENT, ());
-    // A list the settings window is showing lacks this game, so it goes out of sight until the
-    // user verifies again.
+    // A list of hidden games on show lacks this game, so it goes out of sight until the user
+    // verifies again.
     if state.hidden_unlocked_until.lock().unwrap().take().is_some() {
         let _ = app.emit(HIDDEN_LOCKED_EVENT, ());
     }
 }
 
-/// Tells the settings window to put the hidden games out of sight.
+/// How long after hiding a game it can be shown again without Windows Hello (`undo_hide_game`).
+const HIDE_UNDO_FOR: Duration = Duration::from_secs(30);
+
+/// Shows the game the last `hide_game` hid, right after hiding it: the user has just seen it,
+/// so this skips Windows Hello. Fails once `HIDE_UNDO_FOR` has passed.
+#[tauri::command]
+fn undo_hide_game(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let Some((game_keys, at)) = state.last_hidden.lock().unwrap().take() else {
+        return Err("There's no hidden game to bring back.".into());
+    };
+    if at.elapsed() > HIDE_UNDO_FOR {
+        return Err("It's too late to undo. Show the game again from Hidden games in the filters.".into());
+    }
+    {
+        let mut settings = state.settings.lock().unwrap();
+        for game_key in game_keys {
+            settings.set_game_hidden(game_key, false);
+        }
+        settings.save(&state.settings_path);
+    }
+    let _ = app.emit(watch::UPDATED_EVENT, ());
+    Ok(())
+}
+
+/// Tells the picker to put the hidden games out of sight.
 const HIDDEN_LOCKED_EVENT: &str = "hidden-games-locked";
 
 /// How long hidden games can be shown again after Windows Hello, before it is asked again.
 const HIDDEN_UNLOCK_FOR: Duration = Duration::from_secs(5 * 60);
 
-/// A hidden game, as the settings window lists it.
+/// A hidden game, as the picker lists it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HiddenGame {
@@ -667,7 +701,7 @@ fn hidden_unlocked(state: &AppState) -> bool {
     state.hidden_unlocked_until.lock().unwrap().is_some_and(|until| Instant::now() < until)
 }
 
-/// Lists the hidden games once the user verifies with Windows Hello over the settings window.
+/// Lists the hidden games once the user verifies with Windows Hello over the asking window (the picker).
 #[tauri::command]
 async fn hidden_games(window: WebviewWindow, state: State<'_, AppState>) -> Result<Vec<HiddenGame>, String> {
     #[cfg(windows)]
@@ -706,14 +740,38 @@ fn lock_hidden_games(state: State<'_, AppState>) {
     *state.hidden_unlocked_until.lock().unwrap() = None;
 }
 
+/// Takes every trophy off the shelf, keeping them for `undo_clear_trophies`.
 #[tauri::command]
 fn clear_trophies(app: AppHandle, state: State<'_, AppState>) {
     {
         let mut settings = state.settings.lock().unwrap();
-        settings.clear_trophies();
+        let cleared = std::mem::take(&mut settings.trophy_levels);
+        if cleared.iter().any(|level| !level.is_empty()) {
+            *state.cleared_trophies.lock().unwrap() = Some(cleared);
+        }
         settings.save(&state.settings_path);
     }
     let _ = app.emit(watch::UPDATED_EVENT, ());
+}
+
+/// Puts back the trophies the last `clear_trophies` took off, unless some were chosen since.
+/// Returns every trophy level, as `set_trophy` does.
+#[tauri::command]
+fn undo_clear_trophies(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<Vec<TrophyKey>>, String> {
+    let trophies = {
+        let mut settings = state.settings.lock().unwrap();
+        if settings.trophy_levels.iter().any(|level| !level.is_empty()) {
+            return Err("Trophies were chosen after the shelf was cleared, so it can't be put back.".into());
+        }
+        let Some(cleared) = state.cleared_trophies.lock().unwrap().take() else {
+            return Err("There's nothing to put back.".into());
+        };
+        settings.trophy_levels = cleared;
+        settings.save(&state.settings_path);
+        settings.trophy_levels.clone()
+    };
+    let _ = app.emit(watch::UPDATED_EVENT, ());
+    Ok(trophies)
 }
 
 /// Opens the trophy picker from the shelf's empty trophy level, as the tray menu's item does.
@@ -722,6 +780,13 @@ fn clear_trophies(app: AppHandle, state: State<'_, AppState>) {
 #[tauri::command]
 async fn open_trophy_picker(app: AppHandle) -> Result<(), String> {
     open_picker(&app).map_err(|e| e.to_string())
+}
+
+/// Opens settings from another window, such as the picker's empty list pointing to accounts.
+/// Async for the same reason as `open_trophy_picker`.
+#[tauri::command]
+async fn open_settings_window(app: AppHandle) -> Result<(), String> {
+    open_settings(&app).map_err(|e| e.to_string())
 }
 
 /// Takes one trophy off the shelf, from the shelf's right-click wheel.
@@ -773,8 +838,43 @@ const STEAM_POST_PROGRESS_EVENT: &str = "steam-post-progress";
 struct ExportImage {
     /// What it is called: its file name when saved, its title when posted.
     name: String,
-    /// PNG, base64.
-    png: String,
+    /// PNG, or GIF when its backdrop moves (`animate_export`), base64.
+    image: String,
+}
+
+/// The file extension of an exported picture: GIF when it is one, otherwise PNG.
+fn export_extension(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"GIF8") { "gif" } else { "png" }
+}
+
+/// The exporter's picture `overlay` (a PNG, base64: everything but its backdrop) over every
+/// frame of the kept GIF `backdrop`, blurred by `blur` and overhanging by `bleed` pixels, as a
+/// GIF (base64), made small enough for Steam when `for_steam`. `None` when the backdrop is gone
+/// or has one frame, for the still picture to stand in.
+#[tauri::command]
+async fn animate_export(
+    state: State<'_, AppState>,
+    overlay: String,
+    backdrop: String,
+    blur: f32,
+    bleed: u32,
+    for_steam: bool,
+) -> Result<Option<String>, String> {
+    use base64::Engine;
+    let overlay = decode_base64(&overlay)?;
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(gif) = game_shelves::read_backdrop(&data_dir, &backdrop) else { return Ok(None) };
+        let overlay = image::load_from_memory_with_format(&overlay, image::ImageFormat::Png)
+            .map_err(|e| format!("The shelf picture couldn't be read: {e}"))?
+            .to_rgba8();
+        let placement = animated::Placement { blur: if blur.is_finite() { blur.clamp(0.0, 200.0) } else { 0.0 }, bleed: bleed.min(400) };
+        let max_bytes = for_steam.then_some(steam::community::MAX_BYTES);
+        let animation = animated::compose(&gif, &overlay, &placement, max_bytes)?;
+        Ok(animation.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Posts the exporter's pictures to the user's Steam profile as one set, which replaces the set
@@ -783,7 +883,7 @@ struct ExportImage {
 async fn post_images_to_steam(app: AppHandle, state: State<'_, AppState>, images: Vec<ExportImage>) -> Result<Vec<String>, String> {
     let pictures = images
         .into_iter()
-        .map(|image| Ok(steam::community::Artwork { png: decode_base64(&image.png)?, title: Some(image.name) }))
+        .map(|image| Ok(steam::community::Artwork { image: decode_base64(&image.image)?, title: Some(image.name) }))
         .collect::<Result<Vec<_>, String>>()?;
     let progress_app = app.clone();
     steam::community::post(&app, &state.data_dir, pictures, move |done, total| {
@@ -804,15 +904,15 @@ fn export_file_name(name: &str) -> String {
 }
 
 /// Asks where to save the exporter's pictures (a file for one, a folder for several) and saves
-/// them as PNGs there. Returns where they went, or `None` when the user cancelled.
+/// them as PNGs (GIFs when animated) there. Returns where they went, or `None` when the user cancelled.
 #[tauri::command]
 async fn save_export_images(app: AppHandle, images: Vec<ExportImage>) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     let files = images
         .into_iter()
-        .map(|image| Ok((export_file_name(&image.name), decode_base64(&image.png)?)))
+        .map(|image| Ok((export_file_name(&image.name), decode_base64(&image.image)?)))
         .collect::<Result<Vec<_>, String>>()?;
-    let Some(first_name) = files.first().map(|(name, _)| name.clone()) else { return Err("There's no picture to save.".into()) };
+    let Some(first_name) = files.first().map(|(name, _)| name.clone()) else { return Err("There's no shelf to save.".into()) };
     let parent = app.get_webview_window(EXPORTER_LABEL);
     tauri::async_runtime::spawn_blocking(move || {
         let mut dialog = app.dialog().file();
@@ -820,31 +920,33 @@ async fn save_export_images(app: AppHandle, images: Vec<ExportImage>) -> Result<
             dialog = dialog.set_parent(window);
         }
         if files.len() == 1 {
-            let Some(chosen) = dialog.add_filter("PNG image", &["png"]).set_file_name(format!("{first_name}.png")).blocking_save_file()
-            else {
+            let ext = export_extension(&files[0].1);
+            let kind = if ext == "gif" { "Animated GIF" } else { "PNG image" };
+            let Some(chosen) = dialog.add_filter(kind, &[ext]).set_file_name(format!("{first_name}.{ext}")).blocking_save_file() else {
                 return Ok(None);
             };
             let mut path = chosen.into_path().map_err(|e| e.to_string())?;
             if path.extension().is_none() {
-                path.set_extension("png");
+                path.set_extension(ext);
             }
-            std::fs::write(&path, &files[0].1).map_err(|e| format!("The picture couldn't be saved: {e}"))?;
+            std::fs::write(&path, &files[0].1).map_err(|e| format!("The shelf couldn't be saved: {e}"))?;
             return Ok(Some(path.display().to_string()));
         }
-        let Some(chosen) = dialog.set_title("Choose a folder for the pictures").blocking_pick_folder() else {
+        let Some(chosen) = dialog.set_title("Choose a folder for the shelves").blocking_pick_folder() else {
             return Ok(None);
         };
         let dir = chosen.into_path().map_err(|e| e.to_string())?;
         let mut used = HashSet::new();
-        for (name, png) in &files {
+        for (name, bytes) in &files {
             // Pictures with the same name are numbered rather than saved over each other.
-            let mut file = format!("{name}.png");
+            let ext = export_extension(bytes);
+            let mut file = format!("{name}.{ext}");
             let mut n = 2;
             while !used.insert(file.to_lowercase()) {
-                file = format!("{name} ({n}).png");
+                file = format!("{name} ({n}).{ext}");
                 n += 1;
             }
-            std::fs::write(dir.join(&file), png).map_err(|e| format!("{file} couldn't be saved: {e}"))?;
+            std::fs::write(dir.join(&file), bytes).map_err(|e| format!("{file} couldn't be saved: {e}"))?;
         }
         Ok(Some(dir.display().to_string()))
     })
@@ -1317,6 +1419,7 @@ fn open_window(app: &AppHandle, label: &str, page: &str, title: &str, size: (f64
         .min_inner_size(min.0, min.1)
         .center()
         .build()?;
+    window.set_zoom(ui_scale(app))?;
     // The plugin writes to disk only when the app exits, which a tray app may not do cleanly
     // (shutdown, quiet update installs), so each close saves too.
     let handle = app.clone();
@@ -1333,7 +1436,7 @@ fn open_picker(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn open_exporter(app: &AppHandle) -> tauri::Result<()> {
-    open_window(app, EXPORTER_LABEL, "exporter.html", "Export shelf pictures", (1180.0, 760.0), (900.0, 560.0))
+    open_window(app, EXPORTER_LABEL, "exporter.html", "Export shelves", (1180.0, 760.0), (900.0, 560.0))
 }
 
 fn open_settings(app: &AppHandle) -> tauri::Result<()> {
@@ -1346,7 +1449,8 @@ struct TrayItems {
     autostart: CheckMenuItem<tauri::Wry>,
 }
 
-/// What the settings window shows, with the row limits already worked out.
+/// What the settings window shows, and the shelf's levels and their limits for the picker's
+/// drawing of the shelf.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SettingsView {
@@ -1364,12 +1468,12 @@ struct SettingsView {
     max_scale: f64,
     /// Whether the shelf is sized for its display rather than at a chosen scale.
     scale_is_default: bool,
-    can_add_row: bool,
-    can_remove_recent_row: bool,
-    can_remove_trophy_row: bool,
     on_top: bool,
     autostart: bool,
     theme: Theme,
+    ui_scale: f64,
+    min_ui_scale: f64,
+    max_ui_scale: f64,
 }
 
 /// A display the shelf can be put on, for the settings window's list.
@@ -1424,12 +1528,12 @@ fn settings_view(app: &AppHandle) -> SettingsView {
         min_scale: MIN_SCALE,
         max_scale,
         scale_is_default: settings.scale.is_none(),
-        can_add_row: settings.can_add_row(),
-        can_remove_recent_row: settings.can_remove_recent_row(),
-        can_remove_trophy_row: settings.can_remove_trophy_row(),
         on_top: settings.on_top,
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         theme: settings.theme,
+        ui_scale: settings.ui_scale,
+        min_ui_scale: MIN_UI_SCALE,
+        max_ui_scale: MAX_UI_SCALE,
     }
 }
 
@@ -1443,29 +1547,13 @@ fn settings_changed(app: &AppHandle) {
     let _ = app.emit(SETTINGS_EVENT, view);
 }
 
-/// Adds or removes a recent or trophy row; the shelf redraws with it.
-fn change_rows(app: &AppHandle, trophy: bool, add: bool) {
+/// Sets the trophy and recent levels and the achievements on each, all at once, so a change of
+/// several levels redraws the shelf and the picker once.
+fn set_levels(app: &AppHandle, trophy_rows: usize, rows: usize, per_row: usize) {
     let state = app.state::<AppState>();
     {
         let mut settings = state.settings.lock().unwrap();
-        if !settings.change_rows(trophy, if add { 1 } else { -1 }) {
-            return;
-        }
-        settings.save(&state.settings_path);
-        emit_layout(app, &settings);
-        rezoom(app, &settings);
-    }
-    // Redraws the shelf and updates the picker's trophy capacity.
-    let _ = app.emit(watch::UPDATED_EVENT, ());
-    settings_changed(app);
-}
-
-/// Adds or removes an achievement from every row; the shelf redraws with it.
-fn change_per_row(app: &AppHandle, add: bool) {
-    let state = app.state::<AppState>();
-    {
-        let mut settings = state.settings.lock().unwrap();
-        if !settings.change_per_row(if add { 1 } else { -1 }) {
+        if !settings.set_levels(trophy_rows, rows, per_row) {
             return;
         }
         settings.save(&state.settings_path);
@@ -1561,11 +1649,40 @@ fn set_theme(app: &AppHandle, theme: Theme) {
     settings_changed(app);
 }
 
+fn ui_scale(app: &AppHandle) -> f64 {
+    app.state::<AppState>().settings.lock().unwrap().ui_scale
+}
+
+/// Zooms every open window but the shelf, which is zoomed for its own scale. Windows opened
+/// later are zoomed as they open (`open_window`, `open_update_window`).
+fn apply_ui_scale(app: &AppHandle, scale: f64) {
+    for (label, window) in app.webview_windows() {
+        if label != "main" {
+            if let Err(e) = window.set_zoom(scale) {
+                eprintln!("achievement-shelf: could not zoom the {label} window: {e}");
+            }
+        }
+    }
+}
+
+/// Sets the zoom of the app's windows, or with `None` puts it back to normal.
+fn set_ui_scale(app: &AppHandle, scale: Option<f64>) {
+    let state = app.state::<AppState>();
+    let scale = {
+        let mut settings = state.settings.lock().unwrap();
+        settings.set_ui_scale(scale.unwrap_or(DEFAULT_UI_SCALE));
+        settings.save(&state.settings_path);
+        settings.ui_scale
+    };
+    apply_ui_scale(app, scale);
+    settings_changed(app);
+}
+
 /// Puts every setting back to its default and redraws the shelf with them. Trophies stay, and
 /// so does Start with Windows, which lives in Windows rather than in the settings.
 fn reset_all(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let theme = {
+    let (theme, ui_scale) = {
         let mut settings = state.settings.lock().unwrap();
         settings.reset();
         settings.save(&state.settings_path);
@@ -1576,9 +1693,10 @@ fn reset_all(app: &AppHandle) {
             }
             let _ = apply_layer(&window, settings.on_top);
         }
-        settings.theme
+        (settings.theme, settings.ui_scale)
     };
     apply_theme(app, theme);
+    apply_ui_scale(app, ui_scale);
     // Redraws the shelf and updates the picker's trophy capacity and rails.
     let _ = app.emit(watch::UPDATED_EVENT, ());
     settings_changed(app);
@@ -1597,15 +1715,10 @@ fn get_settings(app: AppHandle) -> SettingsView {
     settings_view(&app)
 }
 
+/// Sets the shelf's levels from the picker's drawing of the shelf.
 #[tauri::command]
-fn change_shelf_rows(app: AppHandle, trophy: bool, add: bool) -> SettingsView {
-    change_rows(&app, trophy, add);
-    settings_view(&app)
-}
-
-#[tauri::command]
-fn change_shelf_per_row(app: AppHandle, add: bool) -> SettingsView {
-    change_per_row(&app, add);
+fn set_shelf_levels(app: AppHandle, trophy_rows: usize, rows: usize, per_row: usize) -> SettingsView {
+    set_levels(&app, trophy_rows, rows, per_row);
     settings_view(&app)
 }
 
@@ -1636,6 +1749,21 @@ fn set_keep_on_top(app: AppHandle, value: bool) -> SettingsView {
 #[tauri::command]
 fn set_app_theme(app: AppHandle, theme: Theme) -> SettingsView {
     set_theme(&app, theme);
+    settings_view(&app)
+}
+
+#[tauri::command]
+fn set_app_ui_scale(app: AppHandle, scale: f64) -> SettingsView {
+    set_ui_scale(&app, Some(scale));
+    settings_view(&app)
+}
+
+/// Steps the zoom of the app's windows up (`steps` > 0) or down, or with 0 puts it back to
+/// normal: the Ctrl +, Ctrl − and Ctrl 0 shortcuts in each window.
+#[tauri::command]
+fn step_app_ui_scale(app: AppHandle, steps: i32) -> SettingsView {
+    let scale = (steps != 0).then(|| ui_scale(&app) + f64::from(steps) * UI_SCALE_STEP);
+    set_ui_scale(&app, scale);
     settings_view(&app)
 }
 
@@ -1728,6 +1856,24 @@ fn epic_cancel(app: AppHandle) {
 fn epic_disconnect(app: AppHandle, state: State<'_, AppState>) {
     epic::disconnect(&app, &state.data_dir);
     let _ = app.emit(watch::UPDATED_EVENT, ());
+}
+
+/// Whether a Steam Community sign-in, used to post shelves to the profile, is kept.
+#[tauri::command]
+fn steam_community_signed_in(state: State<'_, AppState>) -> bool {
+    steam::community::has_session(&state.data_dir)
+}
+
+/// Whether an earlier post left pictures on the Steam profile that the next post replaces.
+#[tauri::command]
+fn steam_community_has_posted(state: State<'_, AppState>) -> bool {
+    steam::community::has_posted(&state.data_dir)
+}
+
+/// Signs out of Steam Community, forgetting its cookies.
+#[tauri::command]
+fn steam_community_disconnect(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    steam::community::disconnect(&app, &state.data_dir)
 }
 
 /// The signed-in PlayStation online ID, if any.
@@ -1838,7 +1984,8 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
 fn build_tray(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
     let refresh = MenuItem::with_id(app, "refresh", "Refresh", true, None::<&str>)?;
     let choose_trophies = MenuItem::with_id(app, "choose_trophies", "Choose trophies...", true, None::<&str>)?;
-    let export = MenuItem::with_id(app, "export", "Export shelf pictures...", true, None::<&str>)?;
+    // Posting to Steam goes through the exporter, so the picture is seen before it is public.
+    let export = MenuItem::with_id(app, "export", "Export or post to Steam...", true, None::<&str>)?;
     let open_settings = MenuItem::with_id(app, "settings", "Settings...", true, None::<&str>)?;
     let on_top = CheckMenuItem::with_id(app, "on_top", "Keep above other windows", true, settings.on_top, None::<&str>)?;
     let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
@@ -1850,16 +1997,18 @@ fn build_tray(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
     } else {
         None
     };
+    // Windows first, then the switches, then the one-off actions.
     let menu = Menu::with_items(
         app,
         &[
-            &refresh,
-            &PredefinedMenuItem::separator(app)?,
             &choose_trophies,
             &export,
             &open_settings,
+            &PredefinedMenuItem::separator(app)?,
             &on_top,
             &autostart,
+            &PredefinedMenuItem::separator(app)?,
+            &refresh,
             &PredefinedMenuItem::separator(app)?,
         ],
     )?;
@@ -2008,6 +2157,7 @@ fn open_update_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .focused(false)
         .visible(false)
         .build()?;
+    window.set_zoom(ui_scale(app))?;
 
     let settings = app.state::<AppState>().settings.lock().unwrap().clone();
     let shelf = app.get_webview_window("main");
@@ -2225,6 +2375,8 @@ pub fn run() {
                 hit_rect: hit_rect.clone(),
                 shares: Mutex::default(),
                 hidden_unlocked_until: Mutex::default(),
+                cleared_trophies: Mutex::default(),
+                last_hidden: Mutex::default(),
                 retro,
                 xbox,
                 epic,
@@ -2262,6 +2414,8 @@ pub fn run() {
             set_trophy,
             move_trophies,
             clear_trophies,
+            undo_clear_trophies,
+            undo_hide_game,
             hide_game,
             hidden_games,
             show_hidden_game,
@@ -2269,6 +2423,7 @@ pub fn run() {
             open_trophy_picker,
             remove_trophy,
             shelf_action,
+            open_settings_window,
             set_hit_rect,
             post_images_to_steam,
             save_export_images,
@@ -2279,19 +2434,21 @@ pub fn run() {
             get_store_art,
             get_store_image,
             save_backdrop,
+            animate_export,
             get_backdrop,
             prepare_share,
             forget_shares,
             share_drag,
             share_drag_shown,
             get_settings,
-            change_shelf_rows,
-            change_shelf_per_row,
+            set_shelf_levels,
             set_shelf_display,
             set_shelf_scale,
             reset_shelf_scale,
             set_keep_on_top,
             set_app_theme,
+            set_app_ui_scale,
+            step_app_ui_scale,
             reset_settings,
             set_start_with_windows,
             retro_account,
@@ -2306,6 +2463,9 @@ pub fn run() {
             epic_connect,
             epic_cancel,
             epic_disconnect,
+            steam_community_signed_in,
+            steam_community_has_posted,
+            steam_community_disconnect,
             psn_account,
             psn_connect,
             psn_cancel,
