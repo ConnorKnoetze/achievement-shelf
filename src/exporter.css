@@ -848,3 +848,59 @@ body {
   gap: 8px;
   margin-top: 18px;
 }
+
+/* The posting box is wider, to make the walkthrough video big enough to follow. */
+.ex-posting {
+  width: min(640px, calc(100vw - 32px));
+}
+
+/* How far the post has got. */
+.ex-progress {
+  height: 4px;
+  margin-top: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--line);
+}
+
+.ex-progress-fill {
+  width: calc(100% * var(--done, 0));
+  height: 100%;
+  background: var(--brass);
+  transition: width 0.2s linear;
+}
+
+.ex-progress.failed .ex-progress-fill {
+  background: var(--line-hover);
+}
+
+/* Only the result or the error; the title says how it is going. */
+.ex-confirm .ex-posting-status {
+  margin-top: 10px;
+}
+
+.ex-posting-status:empty {
+  display: none;
+}
+
+.ex-posting-video {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: #000;
+}
+
+.ex-confirm .ex-posting-steps {
+  margin: 14px 0 0;
+  padding-left: 1.3em;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.ex-posting-steps b {
+  color: var(--text);
+  font-weight: 600;
+}

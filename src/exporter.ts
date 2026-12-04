@@ -155,6 +155,12 @@ const postEl = byId<HTMLButtonElement>("post");
 const postConfirmEl = byId<HTMLDialogElement>("post-confirm");
 const postConfirmOkEl = byId<HTMLButtonElement>("post-confirm-ok");
 const postConfirmReplaceEl = byId<HTMLSpanElement>("post-confirm-replace");
+const postProgressEl = byId<HTMLDialogElement>("post-progress");
+const postProgressTitleEl = byId<HTMLHeadingElement>("post-progress-title");
+const postProgressStatusEl = byId<HTMLParagraphElement>("post-progress-status");
+const postProgressBarEl = byId<HTMLDivElement>("post-progress-bar");
+const postProgressCloseEl = byId<HTMLButtonElement>("post-progress-close");
+const postProgressVideoEl = postProgressEl.querySelector("video")!;
 const picturesView = byId<HTMLDivElement>("pictures-view");
 const editorView = byId<HTMLDivElement>("editor-view");
 
@@ -1164,13 +1170,16 @@ async function exporting(work: () => Promise<void>) {
 const exported = () => (scope === "all" ? images : images.filter((spec) => spec.id === selectedId));
 
 /** The pictures Save and Post take, drawn; animated ones made small enough for Steam when `forSteam`. */
-async function exportedImages(forSteam: boolean): Promise<{ name: string; image: string }[]> {
+async function exportedImages(
+  forSteam: boolean,
+  report: (text: string, from: number, to: number) => void = (text) => showStatus(statusEl, text),
+): Promise<{ name: string; image: string }[]> {
   const specs = exported();
   const out = [];
   for (const [i, spec] of specs.entries()) {
     // An animation takes a while: each of its frames is drawn and encoded.
     const doing = animatedBackdrop(spec) ? "Animating" : "Drawing";
-    showStatus(statusEl, specs.length > 1 ? `${doing} ${i + 1} of ${specs.length}…` : `${doing}…`);
+    report(specs.length > 1 ? `${doing} ${i + 1} of ${specs.length}…` : `${doing}…`, i / specs.length, (i + 1) / specs.length);
     out.push({ name: spec.name.trim() || "Achievement Shelf", image: await renderExport(spec, forSteam) });
   }
   return out;
@@ -1218,21 +1227,88 @@ postConfirmEl.addEventListener("click", (event) => {
 postConfirmEl.addEventListener("close", () => {
   if (postConfirmEl.returnValue !== "post" || busy) return;
   void exporting(async () => {
-    const images = await exportedImages(true);
-    const replacing = !postConfirmReplaceEl.hidden ? ", replacing your last set" : "";
-    showStatus(statusEl, "Posting to Steam…");
-    const urls = await invoke<string[]>("post_images_to_steam", { images });
-    showStatus(
-      statusEl,
-      urls.length === 1
-        ? `Posted publicly to your Steam profile's artwork${replacing}. Pick it in a Featured Artwork Showcase to feature it.`
-        : `Posted ${urls.length} shelves publicly to your Steam profile's artwork${replacing}. Choose them in your profile's showcases to feature them.`,
-    );
+    openPostProgress();
+    try {
+      // Drawing fills the first half of the bar, uploading the second.
+      const images = await exportedImages(true, (text, from, to) => postStatus(text, from / 2, to / 2));
+      const replacing = !postConfirmReplaceEl.hidden ? ", replacing your last set" : "";
+      postStatus("Posting to Steam…", 0.5, 0.5 + 1 / (2 * images.length));
+      const urls = await invoke<string[]>("post_images_to_steam", { images });
+      const message =
+        urls.length === 1
+          ? `Posted publicly to your Steam profile's artwork${replacing}. Pick it in an Artwork Showcase to feature it.`
+          : `Posted ${urls.length} shelves publicly to your Steam profile's artwork${replacing}. Choose them in your profile's showcases to feature them.`;
+      stopPostProgress(true);
+      postProgressTitleEl.textContent = "Posted to Steam";
+      postProgressCloseEl.textContent = "Done";
+      postProgressStatusEl.textContent = message;
+      showStatus(statusEl, message);
+    } catch (err) {
+      stopPostProgress(false);
+      postProgressTitleEl.textContent = "Couldn't post to Steam";
+      postProgressCloseEl.textContent = "Close";
+      postProgressStatusEl.textContent = String(err);
+      throw err;
+    }
   });
 });
 
+/** Shows the posting box, with the walkthrough of what to do in Steam once the upload is done. */
+function openPostProgress() {
+  postProgressTitleEl.textContent = "Posting to Steam…";
+  postProgressCloseEl.textContent = "Hide";
+  postProgressStatusEl.textContent = "";
+  postProgressBarEl.classList.remove("failed");
+  progressShown = 0;
+  setPostProgress(0, 0);
+  postProgressVideoEl.currentTime = 0;
+  postProgressEl.showModal();
+  void postProgressVideoEl.play().catch(() => {});
+}
+
+/** Says what the post is doing, as the posting box's title and in the bar, and the step's share of the bar (0 to 1). */
+function postStatus(text: string, from: number, to: number) {
+  showStatus(statusEl, text);
+  postProgressTitleEl.textContent = text;
+  setPostProgress(from, to);
+}
+
+// The bar creeps toward the end of the current step without reaching it, so it keeps moving
+// through a long animation or upload, then jumps on when the step really ends.
+let progressShown = 0;
+let progressTarget = 0;
+let progressTimer: number | undefined;
+
+function setPostProgress(from: number, to: number) {
+  progressShown = Math.max(progressShown, from);
+  progressTarget = to;
+  renderPostProgress();
+  progressTimer ??= window.setInterval(() => {
+    progressShown += (progressTarget - progressShown) * 0.03;
+    renderPostProgress();
+  }, 100);
+}
+
+function stopPostProgress(succeeded: boolean) {
+  window.clearInterval(progressTimer);
+  progressTimer = undefined;
+  if (succeeded) progressShown = 1;
+  else postProgressBarEl.classList.add("failed");
+  renderPostProgress();
+}
+
+function renderPostProgress() {
+  postProgressBarEl.style.setProperty("--done", String(progressShown));
+  postProgressBarEl.setAttribute("aria-valuenow", String(Math.round(progressShown * 100)));
+}
+
+// Hiding the box leaves the post going: the bar still says how it is going.
+postProgressEl.addEventListener("close", () => postProgressVideoEl.pause());
+
 listen<[number, number]>("steam-post-progress", ({ payload: [done, total] }) => {
-  if (busy) showStatus(statusEl, total > 1 ? `Posting ${done} of ${total} to Steam…` : "Posting to Steam…");
+  // Told before each upload starts, so `done - 1` of them are up.
+  const text = total > 1 ? `Posting ${done} of ${total} to Steam…` : "Posting to Steam…";
+  if (busy) postStatus(text, 0.5 + (done - 1) / (2 * total), 0.5 + done / (2 * total));
 });
 
 addMainEl.addEventListener("click", () => addImage(defaults({ kind: "main" }, "My shelf")));
