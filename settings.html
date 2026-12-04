@@ -7,72 +7,22 @@
     <link rel="stylesheet" href="/src/settings.css" />
   </head>
   <body>
+    <div class="settings-scroll">
+    <div class="settings-page">
     <h1>Settings</h1>
-
-    <section class="group" aria-labelledby="levels-heading">
-      <div class="group-head">
-        <h2 id="levels-heading" class="divider-card">Shelf levels</h2>
-        <span class="total"><span id="levels-total" class="figure"></span> levels</span>
-      </div>
-      <div class="group-body divider-rule">
-        <div class="levels">
-          <div id="levels-diagram" class="diagram case" aria-hidden="true"></div>
-          <div class="level-controls">
-            <div class="setting">
-              <div class="setting-text">
-                <span class="setting-label" id="trophy-label">Trophy levels</span>
-                <span class="setting-hint">Brass rails for the achievements you pick. At least one.</span>
-              </div>
-              <div class="stepper" role="group" aria-labelledby="trophy-label">
-                <button id="trophy-remove" type="button" aria-label="Remove a trophy level">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12" /></svg>
-                </button>
-                <output id="trophy-rows" class="figure" aria-live="polite"></output>
-                <button id="trophy-add" type="button" aria-label="Add a trophy level">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12M12 6v12" /></svg>
-                </button>
-              </div>
-            </div>
-            <div class="setting">
-              <div class="setting-text">
-                <span class="setting-label" id="recent-label">Recent levels</span>
-                <span class="setting-hint">Your newest unlocks. Can be none.</span>
-              </div>
-              <div class="stepper" role="group" aria-labelledby="recent-label">
-                <button id="recent-remove" type="button" aria-label="Remove a recent level">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12" /></svg>
-                </button>
-                <output id="recent-rows" class="figure" aria-live="polite"></output>
-                <button id="recent-add" type="button" aria-label="Add a recent level">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12M12 6v12" /></svg>
-                </button>
-              </div>
-            </div>
-            <div class="setting">
-              <div class="setting-text">
-                <span class="setting-label" id="per-row-label">Level width</span>
-                <span class="setting-hint" id="per-row-hint"></span>
-              </div>
-              <div class="stepper" role="group" aria-labelledby="per-row-label">
-                <button id="per-row-remove" type="button" aria-label="Fit fewer achievements on each level">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12" /></svg>
-                </button>
-                <output id="per-row" class="figure" aria-live="polite"></output>
-                <button id="per-row-add" type="button" aria-label="Fit more achievements on each level">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12M12 6v12" /></svg>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
 
     <section class="group" aria-labelledby="window-heading">
       <div class="group-head">
         <h2 id="window-heading" class="divider-card">Window</h2>
       </div>
       <div class="group-body divider-rule">
+        <div class="setting">
+          <div class="setting-text">
+            <span class="setting-label">Shelf levels</span>
+            <span class="setting-hint">Trophy levels, recent levels and achievements per level are set in the trophy picker.</span>
+          </div>
+          <button id="trophy-open" class="btn" type="button">Open picker</button>
+        </div>
         <div class="setting">
           <label class="setting-text" for="display">
             <span class="setting-label">Display</span>
@@ -112,20 +62,28 @@
         <h2 id="appearance-heading" class="divider-card">Appearance</h2>
       </div>
       <div class="group-body divider-rule">
-        <label class="setting toggle">
-          <span class="setting-text">
-            <span class="setting-label">Match Windows theme</span>
-            <span class="setting-hint">Follows your PC's light or dark mode.</span>
-          </span>
-          <input id="theme-system" type="checkbox" role="switch" />
-        </label>
-        <label class="setting toggle">
-          <span class="setting-text">
-            <span class="setting-label">Light mode</span>
+        <div class="setting">
+          <div class="setting-text">
+            <span class="setting-label" id="theme-label">Theme</span>
             <span class="setting-hint">For these windows. The shelf stays dark.</span>
-          </span>
-          <input id="theme-light" type="checkbox" role="switch" />
-        </label>
+          </div>
+          <div id="theme" class="seg" role="group" aria-labelledby="theme-label">
+            <button type="button" data-theme="system">Windows</button>
+            <button type="button" data-theme="dark">Dark</button>
+            <button type="button" data-theme="light">Light</button>
+          </div>
+        </div>
+        <div class="setting">
+          <label class="setting-text" for="ui-scale">
+            <span class="setting-label">UI size</span>
+            <span class="setting-hint">For these windows. In any of them, Ctrl&nbsp;+ and Ctrl&nbsp;&minus; change it and Ctrl&nbsp;0 resets it.</span>
+          </label>
+          <input id="ui-scale" type="range" step="0.05" />
+          <output id="ui-scale-value" for="ui-scale" class="range-value figure"></output>
+          <button id="ui-scale-reset" class="icon-btn" type="button" aria-label="Reset UI size to 100%" title="Reset to 100%">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.34-5.66M4 4v4h4" /></svg>
+          </button>
+        </div>
       </div>
     </section>
 
@@ -177,7 +135,7 @@
         <div id="epic-signed-out" class="setting" hidden>
           <div class="setting-text">
             <span class="setting-label">Epic Games <span class="setting-tag">Experimental</span></span>
-            <span id="epic-hint" class="setting-hint">Signs in the way the Epic Games Launcher does. Epic doesn't support this for other apps and could stop it working at any time.</span>
+            <span id="epic-hint" class="setting-hint">Signs in the way the Epic Games Launcher does. Epic doesn't support this for other apps and could stop it working at any time. The sign-in it keeps, in Windows Credential Manager, gives the same access as the launcher's, so sign out on a PC you share.</span>
           </div>
           <button id="epic-connect" class="btn" type="button">Sign in</button>
         </div>
@@ -191,7 +149,7 @@
         <div id="psn-signed-out" class="setting" hidden>
           <div class="setting-text">
             <span class="setting-label">PlayStation <span class="setting-tag">Experimental</span></span>
-            <span id="psn-hint" class="setting-hint">Signs in the way the PlayStation App does. Sony doesn't support this for other apps and could stop it working at any time.</span>
+            <span id="psn-hint" class="setting-hint">Signs in the way the PlayStation App does. Sony doesn't support this for other apps and could stop it working at any time. The sign-in it keeps, in Windows Credential Manager, gives the same access as the PlayStation App's, so sign out on a PC you share.</span>
           </div>
           <button id="psn-connect" class="btn" type="button">Sign in</button>
         </div>
@@ -209,20 +167,12 @@
           </div>
           <button id="rockstar-connect" class="btn" type="button">Sign in</button>
         </div>
-      </div>
-    </section>
-
-    <section class="group" aria-labelledby="hidden-heading">
-      <div class="group-head">
-        <h2 id="hidden-heading" class="divider-card">Hidden games</h2>
-      </div>
-      <div id="hidden-body" class="group-body divider-rule">
-        <div class="setting">
+        <div id="steam-community-signed-in" class="setting" hidden>
           <div class="setting-text">
-            <span class="setting-label">Games hidden from the trophy picker</span>
-            <span id="hidden-hint" class="setting-hint"></span>
+            <span class="setting-label">Steam Community</span>
+            <span class="setting-hint">Kept signed in to post shelves to your Steam profile. Signing out also forgets which pictures were posted, so the next post won't replace them.</span>
           </div>
-          <button id="hidden-reveal" class="btn" type="button">Show hidden games</button>
+          <button id="steam-community-disconnect" class="btn" type="button">Sign out</button>
         </div>
       </div>
     </section>
@@ -240,7 +190,12 @@
     </section>
 
     <p id="status" class="status" role="alert" hidden></p>
-    <p class="version">Achievement Shelf <span id="version" class="figure"></span></p>
+    </div>
+    </div>
+    <footer class="window-bar">
+      <span data-ui-scale></span>
+      <p class="version">Achievement Shelf <span id="version" class="figure"></span></p>
+    </footer>
     <script type="module" src="/src/settings.ts"></script>
   </body>
 </html>

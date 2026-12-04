@@ -13,7 +13,7 @@ For the PC launchers it reads the achievement data they already store on your PC
 - **Details on hover:** the game's banner, name, achievement description, unlock date and rarity, plus your play time for Steam, GOG, Xbox, Epic, RetroAchievements, PlayStation (PS4 and PS5), RPCS3 and shadPS4 games.
 - **Steam, GOG, Ubisoft, EA, RetroAchievements and Xbox together** on one shelf.
 - **One game across platforms:** a game you own on more than one platform is listed once in the trophy picker, with each achievement tagged with its platform. Games are matched by name.
-- **Export pictures:** make a set of pictures of your shelves, choosing each one's size (Steam showcases, square, wide, banner or your own), which levels go in, the layout, background, title and mark. Post the set to Steam, save it as PNGs, or copy one to paste anywhere.
+- **Export shelves:** make a set of shelves to export, choosing each one's size (Steam showcases, square, wide, banner or your own), which levels go in, the layout, background, title and mark. Post the set to Steam, save it as PNGs, or copy one to paste anywhere. An animated GIF backdrop stays animated when saved or posted.
 - **Game shelves:** pick achievements from one game and arrange them on their own rails, in front of the game's store art or a picture of your own. They're saved, so you can export them again whenever you like.
 - **Stays out of the way:** clicks outside the shelf go straight through to your desktop. It can sit behind your windows or stay on top.
 - **Updates itself** when a new version is released.
@@ -25,9 +25,9 @@ For the PC launchers it reads the achievement data they already store on your PC
 
 The shelf appears in the bottom-right corner of your screen. Hold the right mouse button on the shelf and pull toward an action to pick it, or right-click and then click one: **Refresh**, **Choose trophies**, **Export**, **Settings** and **Quit**, plus **Remove** when you start over a trophy. The tray icon's menu has:
 
-- **Choose trophies...** to pick the trophy shelf
-- **Export shelf pictures...** to make pictures of your shelves and game shelves, and post, save or copy them
-- **Settings...** for the number of shelf levels, which display it's on, its size, and signing in to RetroAchievements or Xbox
+- **Choose trophies...** to pick the trophy shelf, set its trophy and recent levels and how many achievements fit on each, and hide or show games
+- **Export or post to Steam...** to export your shelf and game shelves, and post them to your Steam profile, save or copy them
+- **Settings...** for which display the shelf is on, its size, the theme, the size of the app's windows (also Ctrl +, Ctrl − and Ctrl 0 in any of them), and signing in to your accounts
 - **Keep above other windows** and **Start with Windows**
 - **Refresh** and **Quit**
 
@@ -36,7 +36,7 @@ The shelf appears in the bottom-right corner of your screen. Hold the right mous
 - Windows 10 or 11
 - At least one of Steam, GOG Galaxy, Ubisoft Connect or the EA app installed, signed in, and used on this PC at least once, or a RetroAchievements, Xbox, Epic Games, PlayStation or Rockstar Games account
 
-Steam rarity percentages that aren't stored locally are fetched from Steam's public Web API and cached for a week. Game shelf backdrops for Steam and Rockstar games come from the game's Steam store page (its library art, page background and screenshots), looked up on Steam's public store API by app id and cached for a week; pictures you choose yourself are copied into Achievement Shelf's data folder. Icons and banners are downloaded from the Steam, GOG, Ubisoft, EA and Rockstar image servers; Ubisoft achievement icons come from the launcher's own files, and Rockstar games use their Steam store art as banners.
+Steam rarity percentages that aren't stored locally are fetched from Steam's public Web API and cached for a week. Game shelf backdrops for Steam and Rockstar games come from the game's Steam store page (its library art, page background and screenshots), looked up on Steam's public store API by app id and cached for a week; pictures you choose yourself, for a game shelf or behind the main shelf, are copied into Achievement Shelf's data folder. Icons and banners are downloaded from the Steam, GOG, Ubisoft, EA and Rockstar image servers; Ubisoft achievement icons come from the launcher's own files, and Rockstar games use their Steam store art as banners.
 
 EA achievements are read from the EA app's log, which only covers recent sessions: a game shows up once you've played it since the log was last cleared. Achievement Shelf keeps everything it has read, so unlocks stay on the shelf after the log rotates.
 

@@ -24,9 +24,6 @@ body {
   display: none;
 }
 
-.ex-editor {
-  grid-template-rows: minmax(0, 1fr);
-}
 
 .ex-side,
 .ex-options {
@@ -48,13 +45,8 @@ body {
   margin-bottom: 0;
 }
 
-.ex-shelves-head {
-  margin-top: 28px;
-}
-
-/* The pictures in the set, each a tile on the divider card's panel. */
+/* The pictures, each a tile on the divider card's panel. */
 .ex-images,
-.ex-shelves,
 .ex-game-list {
   margin: 0;
   padding: 6px;
@@ -66,8 +58,7 @@ body {
 .ex-image {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 0 0 8px;
+  padding: 0 8px;
   border-radius: 6px;
 }
 
@@ -75,21 +66,31 @@ body {
   margin-top: 2px;
 }
 
+/* Reordered by dragging, as the picker's slabs are: the card's own place shows faded while a
+   copy of it is carried with the carried slab's shadow. */
+.ex-images.dragging,
+.ex-images.dragging .ex-image-pick {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.ex-image.drag-source {
+  opacity: 0.25;
+}
+
+/* Placed by a translate set from script, so moving it never re-runs layout. */
+.ex-image.drag-ghost {
+  position: fixed;
+  z-index: 20;
+  margin: 0;
+  background: var(--panel-hover);
+  box-shadow: 0 18px 22px -6px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+}
+
 .ex-image.selected {
   background: var(--divider);
   color: var(--on-divider);
-}
-
-.ex-image input {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--divider);
-}
-
-.ex-image.selected input {
-  accent-color: var(--on-divider);
 }
 
 .ex-image-pick {
@@ -107,8 +108,110 @@ body {
   cursor: pointer;
 }
 
+/* Takes a shelf out of the set without opening its options. */
+.ex-image-remove {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+  transition: background 0.15s, opacity 0.15s;
+}
+
+/* Armed by a first click: a red pill asking for the second. */
+.ex-image-remove.armed,
+.ex-image-remove.armed:hover,
+.ex-image-remove.armed:focus-visible {
+  width: auto;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #e0705f;
+  color: #1a0f0d;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 1;
+}
+
+.ex-image-remove svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+
+.ex-image-remove:hover,
+.ex-image-remove:focus-visible {
+  background: color-mix(in srgb, currentColor 15%, transparent);
+  opacity: 1;
+}
+
+/* A card's right-click menu, on the same panel stock as the picker's filters. */
+.ex-menu {
+  position: fixed;
+  inset: auto;
+  min-width: 180px;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 10px 24px -4px rgba(0, 0, 0, 0.55);
+}
+
+.ex-menu-item {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ex-menu-item:hover:not(:disabled),
+.ex-menu-item:focus-visible {
+  outline: none;
+  background: var(--divider);
+  color: var(--on-divider);
+}
+
+.ex-menu-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ex-menu-item.danger {
+  color: #e0705f;
+}
+
+.ex-menu-item.danger:hover,
+.ex-menu-item.danger:focus-visible {
+  background: #e0705f;
+  color: #1a0f0d;
+}
+
+.ex-menu-rule {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+
 .ex-image-name,
-.ex-shelf-name,
 .ex-game-name {
   overflow: hidden;
   font-weight: 600;
@@ -131,16 +234,30 @@ body {
   margin-top: 10px;
 }
 
-.ex-add .select {
-  flex: 1 1 100%;
-  min-width: 0;
-}
-
 .btn svg {
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
   stroke-linecap: round;
+}
+
+.ex-empty {
+  padding: 8px;
+  font-size: 12px;
+  list-style: none;
+}
+
+/* The game shelves, behind their disclosure under the set. */
+.ex-shelves-drawer {
+  margin-top: 18px;
+}
+
+.ex-shelves {
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border-radius: 8px;
+  background: var(--panel);
 }
 
 .ex-shelf {
@@ -157,12 +274,10 @@ body {
 .ex-shelf-name {
   flex: 1;
   min-width: 0;
-}
-
-.ex-empty {
-  padding: 8px;
-  font-size: 12px;
-  list-style: none;
+  overflow: hidden;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .ex-new-shelf {
@@ -277,6 +392,13 @@ body {
   flex-wrap: wrap;
 }
 
+/* A pill stretched across the options column shares its width among its choices, so two
+   choices fill it as evenly as three rather than leaving an empty end. */
+.ex-options .seg button {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
 .ex-custom {
   display: flex;
   align-items: center;
@@ -330,8 +452,51 @@ body {
   text-overflow: ellipsis;
 }
 
-.ex-ticked {
-  font-size: 12px;
+/* Advanced options, folded away under one quiet line. */
+.ex-more {
+  border-top: 1px solid var(--line);
+}
+
+.ex-more-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 0;
+  color: var(--muted);
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+}
+
+.ex-more-summary::-webkit-details-marker {
+  display: none;
+}
+
+.ex-more-summary::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin: 0 3px 0 1px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.2s var(--lift);
+}
+
+.ex-more[open] > .ex-more-summary::before {
+  transform: rotate(45deg);
+}
+
+.ex-more-summary:hover {
+  color: var(--text);
+}
+
+.ex-more > .ex-group:first-of-type {
+  padding-top: 0;
+}
+
+.ex-bar .seg[hidden] {
+  display: none;
 }
 
 .btn-primary {
@@ -595,24 +760,91 @@ body {
   align-self: flex-start;
 }
 
+/* Cancel and save share a row; delete gets its own beneath, wide enough for both its labels. */
 .ex-editor-actions {
   display: flex;
-  align-items: center;
-  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   padding-top: 16px;
   border-top: 1px solid var(--line);
 }
 
-.ex-editor-actions .link {
-  margin-right: auto;
+#editor-cancel {
+  flex: 1 1 0;
 }
 
-.ex-editor-actions .link[hidden] {
+#editor-save {
+  flex: 2 1 0;
+}
+
+/* Red like the delete item in the shelf menu; armed, it fills in to ask for the second click. */
+.ex-delete {
+  flex: 1 0 100%;
+  border-color: #e0705f;
+  color: #e0705f;
+}
+
+.ex-delete:hover:not(:disabled) {
+  border-color: #e0705f;
+  background: rgb(224 112 95 / 0.12);
+}
+
+.ex-delete.armed,
+.ex-delete.armed:hover:not(:disabled) {
+  background: #e0705f;
+  color: #1a0f0d;
+}
+
+.ex-delete[hidden] {
   display: none;
 }
 
 #editor-status {
   margin-top: 10px;
   white-space: normal;
+}
+
+/* Post's confirm: a modal box in the middle of the window. */
+.ex-confirm {
+  width: min(400px, calc(100vw - 32px));
+  margin: auto;
+  padding: 20px 22px 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 16px 40px -8px rgba(0, 0, 0, 0.7);
+}
+
+.ex-confirm[open] {
+  animation: confirm-in 0.2s var(--lift);
+}
+
+.ex-confirm::backdrop {
+  background: rgb(13 9 16 / 0.6);
+}
+
+@keyframes confirm-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.ex-confirm h2 {
+  margin: 0 0 8px;
+  font-size: 1.1rem;
+}
+
+.ex-confirm p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.ex-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
 }

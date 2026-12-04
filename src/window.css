@@ -861,6 +861,73 @@ input[type="range"]:focus-visible {
   }
 }
 
+/* The foot bar along the bottom of a window: the UI size at its left (src/uiscale.ts). The
+   exporter's export bar (.ex-bar) plays the same part there. */
+.window-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+/* The UI size: quiet until it can be reset, then a pill that goes back to 100% when clicked. */
+.ui-scale-indicator {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px 0 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.ui-scale-indicator svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+
+.ui-scale-indicator .figure {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.ui-scale-indicator:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.ui-scale-indicator:hover:not(:disabled) {
+  border-color: var(--line-hover);
+  background: var(--panel-hover);
+}
+
+.ui-scale-indicator:disabled {
+  cursor: default;
+}
+
+.ui-scale-changed {
+  animation: ui-scale-pulse 0.3s var(--lift);
+}
+
+@keyframes ui-scale-pulse {
+  from {
+    transform: scale(1.15);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

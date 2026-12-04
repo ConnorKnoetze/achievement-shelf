@@ -1,5 +1,6 @@
 /*
- * The exporter: a set of pictures of shelves to post to Steam, save as PNGs or copy. Each
+ * The exporter: a set of pictures of shelves to post to Steam, save as PNGs (GIFs when a
+ * backdrop is animated) or copy. Each
  * picture shows the main shelf or a game shelf, framed and laid out as its options say, and
  * the selected one is previewed live. Game shelves are made here too: one game's achievements,
  * curated onto rails, drawn in front of the game's store art. They are saved by the backend
@@ -10,6 +11,7 @@ import { listen } from "@tauri-apps/api/event";
 import { formatDuration } from "./playtime";
 import { gradeLabel } from "./rarity";
 import { pngBase64, renderCanvas } from "./share";
+import { uiScaleControls } from "./uiscale";
 import {
   el,
   exportFrame,
@@ -103,8 +105,6 @@ interface ImageSpec {
   id: string;
   name: string;
   source: { kind: "main" } | { kind: "game"; shelfId: string };
-  /** Ticked to be exported with the set. */
-  included: boolean;
   preset: PresetId;
   /** A custom picture's size, in pixels of the PNG. */
   customWidth: number;
@@ -112,40 +112,49 @@ interface ImageSpec {
   /** For the main shelf: how many of its trophy and recent levels go in; `null` for all. */
   trophyLevels: number | null;
   recentLevels: number | null;
-  /** Achievements a rail and columns of rails; `null` to fit them as large as they go. */
+  /** Achievements a level and columns of levels; `null` to fit them as large as they go. */
   perRail: number | null;
   columns: number | null;
   background: BackgroundKind;
   color: string;
-  /** The cinematic backdrop's darkening and blur; `null` for the game shelf's own. */
+  /** The cinematic backdrop's darkening and blur; `null` for the game shelf's own (or the default). */
   dim: number | null;
   blur: number | null;
+  /** For the main shelf: the kept picture (see `save_backdrop`) drawn behind it, if any. */
+  picture: string | null;
   mark: boolean;
   /** Printed above the shelf; `null` for the default (a game shelf's name, none for the main shelf). */
   title: string | null;
   /** A line of figures under the title: achievements, platinum, time played. */
   stats: boolean;
-  /** The "Trophies" and "Recent" nameplates on the rails. */
+  /** The "Trophies" and "Recent" nameplates on the levels. */
   labels: boolean;
 }
 
+/** How much a main shelf's picture is darkened and blurred until the user says otherwise. */
+const PICTURE_DIM = 0.35;
+const PICTURE_BLUR = 0;
+
 const STORE_KEY = "exporter.images.v1";
 const SELECTED_KEY = "exporter.selected";
+const SCOPE_KEY = "exporter.scope";
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const imageListEl = byId<HTMLUListElement>("image-list");
 const addMainEl = byId<HTMLButtonElement>("add-main");
-const addGameEl = byId<HTMLSelectElement>("add-game");
 const shelfListEl = byId<HTMLUListElement>("shelf-list");
 const newShelfEl = byId<HTMLButtonElement>("new-shelf");
 const stageEl = byId<HTMLDivElement>("stage");
 const stageSizeEl = byId<HTMLParagraphElement>("stage-size");
 const optionsEl = byId<HTMLElement>("options");
 const statusEl = byId<HTMLParagraphElement>("status");
-const tickedEl = byId<HTMLSpanElement>("ticked");
+const scopeEl = byId<HTMLDivElement>("scope");
 const copyEl = byId<HTMLButtonElement>("copy");
 const saveEl = byId<HTMLButtonElement>("save");
 const postEl = byId<HTMLButtonElement>("post");
+const postConfirmEl = byId<HTMLDialogElement>("post-confirm");
+const postConfirmOkEl = byId<HTMLButtonElement>("post-confirm-ok");
+const postConfirmReplaceEl = byId<HTMLSpanElement>("post-confirm-replace");
 const picturesView = byId<HTMLDivElement>("pictures-view");
 const editorView = byId<HTMLDivElement>("editor-view");
 
@@ -155,6 +164,10 @@ const views = new Map<string, Promise<GameShelfView>>();
 let images: ImageSpec[] = [];
 let selectedId: string | null = null;
 let busy = false;
+/** Whether Copy, Save and Post take the selected picture or every one in the list. */
+let scope: "one" | "all" = localStorage.getItem(SCOPE_KEY) === "all" ? "all" : "one";
+/** Whether "More options" is open; the options are redrawn often, so it is kept here. */
+let moreOpen = false;
 
 const newId = () => Math.random().toString(36).slice(2, 10);
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
@@ -196,6 +209,17 @@ function cachedImage(key: string, load: () => Promise<string | null>): Promise<s
 const storeImage = (url: string) => cachedImage(`store:${url}`, () => invoke<string | null>("get_store_image", { url }));
 const keptBackdrop = (name: string) => cachedImage(`file:${name}`, () => invoke<string | null>("get_backdrop", { name }));
 
+/** Keeps a picture file the user chose in the backend's backdrops and returns its name. */
+async function keepPicture(file: File): Promise<string> {
+  const base64 = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+  return invoke<string>("save_backdrop", { image: base64 });
+}
+
 /** The picture a backdrop stands for; a game shelf without one uses its banner. */
 async function backdropImage(backdrop: Backdrop | null, banner: string | null): Promise<string | null> {
   if (backdrop?.kind === "store") return (await storeImage(backdrop.url)) ?? banner;
@@ -211,7 +235,6 @@ function defaults(source: ImageSpec["source"], name: string): ImageSpec {
     id: newId(),
     name,
     source,
-    included: true,
     preset: "steam-featured",
     customWidth: 1920,
     customHeight: 1080,
@@ -223,6 +246,7 @@ function defaults(source: ImageSpec["source"], name: string): ImageSpec {
     color: "#14161a",
     dim: null,
     blur: null,
+    picture: null,
     mark: true,
     title: null,
     stats: game,
@@ -279,6 +303,144 @@ function addImage(spec: ImageSpec) {
   changed({ list: true, options: true });
 }
 
+/** Takes `spec` out of the set; the selection stays put unless it was `spec`. */
+function removeImage(spec: ImageSpec) {
+  if (images.length <= 1) return;
+  images = images.filter((s) => s !== spec);
+  if (!images.some((s) => s.id === selectedId)) selectedId = images[0]?.id ?? null;
+  changed({ list: true, options: true });
+}
+
+/** Puts a copy of `spec` just after it in the set, and selects the copy. */
+function duplicateImage(spec: ImageSpec) {
+  const copy = { ...structuredClone(spec), id: newId(), name: `${spec.name} copy` };
+  images.splice(images.indexOf(spec) + 1, 0, copy);
+  selectedId = copy.id;
+  changed({ list: true, options: true });
+}
+
+/** Moves `spec` to index `to` of the set (counted before it is taken out), keeping focus on its card. */
+function moveImage(spec: ImageSpec, to: number) {
+  const from = images.indexOf(spec);
+  if (from < 0) return;
+  const at = clamp(to > from ? to - 1 : to, 0, images.length - 1);
+  if (at === from) return;
+  images.splice(from, 1);
+  images.splice(at, 0, spec);
+  const refocus = imageListEl.contains(document.activeElement);
+  changed({ list: true });
+  if (refocus) imageListEl.querySelector<HTMLElement>(`[data-id="${spec.id}"] .ex-image-pick`)?.focus();
+}
+
+/** Deletes game shelf `id` for good, and takes the pictures of it out of the set. */
+async function deleteShelf(id: string) {
+  await invoke("delete_game_shelf", { id }).catch(console.error);
+  gameShelves = gameShelves.filter((s) => s.id !== id);
+  views.delete(id);
+  images = images.filter((spec) => spec.source.kind !== "game" || spec.source.shelfId !== id);
+  if (images.length === 0) images = [defaults({ kind: "main" }, "My shelf")];
+  if (!images.some((spec) => spec.id === selectedId)) selectedId = images[0].id;
+  changed({ list: true, options: true });
+}
+
+/* The right-click menu of a card in the set. A popover, so a click elsewhere or Escape closes it. */
+const cardMenuEl = el("div", "ex-menu");
+cardMenuEl.popover = "auto";
+cardMenuEl.setAttribute("role", "menu");
+document.body.append(cardMenuEl);
+
+cardMenuEl.addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  event.preventDefault();
+  const items = [...cardMenuEl.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+  const at = items.indexOf(document.activeElement as HTMLButtonElement);
+  const step = event.key === "ArrowDown" ? 1 : -1;
+  items[(at + step + items.length) % items.length]?.focus();
+});
+
+function openCardMenu(spec: ImageSpec, x: number, y: number) {
+  const item = (label: string, run: (event: MouseEvent) => void, options: { disabled?: boolean; danger?: boolean } = {}) => {
+    const button = el("button", options.danger ? "ex-menu-item danger" : "ex-menu-item", label);
+    button.type = "button";
+    button.setAttribute("role", "menuitem");
+    button.disabled = Boolean(options.disabled);
+    button.addEventListener("click", run);
+    return button;
+  };
+  const close = () => cardMenuEl.hidePopover();
+  const shelf = shelfOf(spec);
+  const items: HTMLElement[] = [
+    // The main shelf is arranged in the trophy picker; a game shelf in the editor here.
+    item("Edit shelf", () => {
+      close();
+      if (shelf) void openEditor(shelf);
+      else void invoke("open_trophy_picker").catch((err) => showStatus(statusEl, String(err)));
+    }),
+    item("Duplicate", () => {
+      close();
+      duplicateImage(spec);
+    }),
+    item(
+      "Move up",
+      () => {
+        close();
+        moveImage(spec, images.indexOf(spec) - 1);
+      },
+      { disabled: images.indexOf(spec) === 0 },
+    ),
+    item(
+      "Move down",
+      () => {
+        close();
+        moveImage(spec, images.indexOf(spec) + 2);
+      },
+      { disabled: images.indexOf(spec) === images.length - 1 },
+    ),
+    item(
+      "Remove from set",
+      (event) => {
+        // Asks for a second click, as "Delete game shelf" does.
+        const button = event.currentTarget as HTMLButtonElement;
+        if (button.dataset.armed !== "true") {
+          button.dataset.armed = "true";
+          button.textContent = "Click again to remove";
+          return;
+        }
+        close();
+        removeImage(spec);
+      },
+      { disabled: images.length <= 1 },
+    ),
+  ];
+  if (shelf) {
+    // Asks for a second click rather than a dialog, as the editor's delete does.
+    let armed = false;
+    const remove = item(
+      "Delete game shelf",
+      () => {
+        if (!armed) {
+          armed = true;
+          remove.textContent = "Click again to delete";
+          return;
+        }
+        close();
+        void deleteShelf(shelf.id);
+      },
+      { danger: true },
+    );
+    items.push(el("div", "ex-menu-rule"), remove);
+  }
+  cardMenuEl.replaceChildren(...items);
+  cardMenuEl.showPopover();
+  // Kept inside the window, flipped up or left near its edges.
+  const { width, height } = cardMenuEl.getBoundingClientRect();
+  const left = x + width > innerWidth - 4 ? Math.max(4, x - width) : x;
+  const top = y + height > innerHeight - 4 ? Math.max(4, y - height) : y;
+  cardMenuEl.style.left = `${left}px`;
+  cardMenuEl.style.top = `${top}px`;
+  cardMenuEl.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+}
+
 /** Redraws what a change touched, and keeps the set. */
 function changed(what: { list?: boolean; options?: boolean } = {}) {
   saveSet();
@@ -288,49 +450,201 @@ function changed(what: { list?: boolean; options?: boolean } = {}) {
   updateBar();
 }
 
+/** How far the pointer moves before a press on a card becomes a drag, in pixels. */
+const CARD_DRAG_THRESHOLD = 4;
+const LIFT_EASING = "cubic-bezier(0.16, 1, 0.3, 1)";
+const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/**
+ * A card being dragged to a new place in the set, carried as the picker carries a slab: a copy
+ * follows the pointer while the card's own place, faded, moves through the list. Pointer events
+ * rather than HTML drag and drop, which the window's file-drop handling swallows on Windows.
+ */
+let cardDrag: {
+  spec: ImageSpec;
+  li: HTMLElement;
+  pointerId: number;
+  startY: number;
+  /** The copy following the pointer, once the press has become a drag. */
+  ghost: HTMLElement | null;
+  /** The other cards top to bottom, with their middles as if the carried card were not there. */
+  others: { li: HTMLElement; middle: number }[];
+  /** Where among `others` the card would land. */
+  slot: number;
+  /** How far the copy may move up and down, keeping it within the cards. */
+  minDy: number;
+  maxDy: number;
+} | null = null;
+
+function startCardDrag(event: PointerEvent, spec: ImageSpec, li: HTMLElement) {
+  if (event.button !== 0 || images.length < 2 || (event.target as Element).closest(".ex-image-remove")) return;
+  // The pointer is captured only once the press becomes a drag: captured from the start, a
+  // plain click would land on the list rather than the card's button, and not select it.
+  cardDrag = { spec, li, pointerId: event.pointerId, startY: event.clientY, ghost: null, others: [], slot: 0, minDy: 0, maxDy: 0 };
+}
+
+function moveCardDrag(event: PointerEvent) {
+  const d = cardDrag;
+  if (!d || event.pointerId !== d.pointerId) return;
+  // Let go outside the list before the drag began, so it never heard the release.
+  if (event.buttons === 0) return endCardDrag(false);
+  const dy = event.clientY - d.startY;
+  if (!d.ghost) {
+    if (Math.abs(dy) < CARD_DRAG_THRESHOLD) return;
+    // Captured on the list, which stays put while the card moves through it.
+    imageListEl.setPointerCapture(d.pointerId);
+    const cards = [...imageListEl.querySelectorAll<HTMLElement>(".ex-image")];
+    const from = cards.indexOf(d.li);
+    const step = cards.length > 1 ? cards[1].getBoundingClientRect().top - cards[0].getBoundingClientRect().top : 0;
+    d.slot = from;
+    d.others = cards
+      .filter((li) => li !== d.li)
+      .map((li, i) => {
+        const rect = li.getBoundingClientRect();
+        return { li, middle: rect.top + rect.height / 2 - (i >= from ? step : 0) };
+      });
+    const box = d.li.getBoundingClientRect();
+    d.minDy = cards[0].getBoundingClientRect().top - box.top;
+    d.maxDy = cards[cards.length - 1].getBoundingClientRect().bottom - box.bottom;
+    const ghost = d.li.cloneNode(true) as HTMLElement;
+    ghost.classList.add("drag-ghost");
+    ghost.style.left = `${box.left}px`;
+    ghost.style.top = `${box.top}px`;
+    ghost.style.width = `${box.width}px`;
+    document.body.append(ghost);
+    d.ghost = ghost;
+    d.li.classList.add("drag-source");
+    imageListEl.classList.add("dragging");
+  }
+  d.ghost.style.transform = `translateY(${clamp(dy, d.minDy, d.maxDy)}px)`;
+  const slot = d.others.filter((o) => o.middle < event.clientY).length;
+  if (slot === d.slot) return;
+  d.slot = slot;
+  // The cards slide from where they were to their new places, rather than jumping.
+  const cards = [...imageListEl.querySelectorAll<HTMLElement>(".ex-image")];
+  const before = new Map(cards.map((card) => [card, card.getBoundingClientRect().top]));
+  imageListEl.insertBefore(d.li, d.others[slot]?.li ?? null);
+  if (reducedMotion()) return;
+  for (const card of cards) {
+    const shift = before.get(card)! - card.getBoundingClientRect().top;
+    if (shift) card.animate([{ transform: `translateY(${shift}px)` }, { transform: "none" }], { duration: 180, easing: LIFT_EASING });
+  }
+}
+
+/** Ends the drag, keeping the card where it was carried when `drop`, else putting it back. */
+function endCardDrag(drop: boolean) {
+  const d = cardDrag;
+  if (!d) return;
+  cardDrag = null;
+  if (imageListEl.hasPointerCapture(d.pointerId)) imageListEl.releasePointerCapture(d.pointerId);
+  const ghost = d.ghost;
+  if (!ghost) return;
+  imageListEl.classList.remove("dragging");
+  const from = images.indexOf(d.spec);
+  // `moveImage` counts the card itself; `slot` counts only the others.
+  if (drop) moveImage(d.spec, d.slot <= from ? d.slot : d.slot + 1);
+  // Redrawn either way, which also puts a cancelled card back in its place.
+  if (!drop || d.slot === from) changed({ list: true });
+  const card = imageListEl.querySelector<HTMLElement>(`[data-id="${d.spec.id}"]`);
+  if (!card || reducedMotion()) return ghost.remove();
+  // Glides into the card's place, then shows the card again.
+  card.classList.add("drag-source");
+  const to = card.getBoundingClientRect();
+  const finish = () => {
+    ghost.remove();
+    card.classList.remove("drag-source");
+  };
+  ghost
+    .animate([{ transform: ghost.style.transform }, { transform: `translateY(${to.top - parseFloat(ghost.style.top)}px)` }], {
+      duration: 180,
+      easing: LIFT_EASING,
+      fill: "forwards",
+    })
+    .finished.then(finish, finish);
+}
+
+imageListEl.addEventListener("pointermove", moveCardDrag);
+imageListEl.addEventListener("pointerup", () => endCardDrag(true));
+imageListEl.addEventListener("pointercancel", () => endCardDrag(false));
+imageListEl.addEventListener("lostpointercapture", () => endCardDrag(false));
+
 function renderList() {
   imageListEl.replaceChildren(
-    ...images.map((spec) => {
+    ...images.map((spec, index) => {
       const li = el("li", spec.id === selectedId ? "ex-image selected" : "ex-image");
-      const tick = document.createElement("input");
-      tick.type = "checkbox";
-      tick.checked = spec.included;
-      tick.setAttribute("aria-label", `Export ${spec.name || "this picture"}`);
-      tick.addEventListener("change", () => {
-        spec.included = tick.checked;
-        changed();
-      });
+      li.dataset.id = spec.id;
+      // Dragged into a new place; Alt+Up and Alt+Down, or the card menu, do the same from the keyboard.
+      li.addEventListener("pointerdown", (event) => startCardDrag(event, spec, li));
       const pick = el("button", "ex-image-pick");
       pick.type = "button";
       pick.setAttribute("aria-pressed", String(spec.id === selectedId));
-      const shelf = shelfOf(spec);
-      pick.append(
-        el("span", "ex-image-name", spec.name || "Untitled"),
-        el("span", "ex-image-meta", `${shelf ? shelf.name : "Main shelf"} · ${PRESETS[spec.preset].label}`),
-      );
+      // The counts need the shelf loaded; the card fills them in when it is.
+      const meta = el("span", "ex-image-meta", " ");
+      void countsLine(spec)
+        .then((text) => (meta.textContent = text))
+        .catch(() => undefined);
+      pick.append(el("span", "ex-image-name", spec.name || "Untitled"), meta);
       pick.addEventListener("click", () => {
         selectedId = spec.id;
         changed({ list: true, options: true });
       });
-      li.append(tick, pick);
+      pick.addEventListener("keydown", (event) => {
+        if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+        event.preventDefault();
+        moveImage(spec, event.key === "ArrowUp" ? index - 1 : index + 2);
+      });
+      li.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        // From the keyboard (the menu key) there is no pointer, so the menu opens at the card.
+        const fromKey = event.clientX === 0 && event.clientY === 0;
+        const rect = li.getBoundingClientRect();
+        openCardMenu(spec, fromKey ? rect.left + 12 : event.clientX, fromKey ? rect.bottom : event.clientY);
+      });
+      li.append(pick);
+      // The set keeps at least one shelf, as "Remove from set" does.
+      if (images.length > 1) {
+        const remove = el("button", "ex-image-remove");
+        remove.type = "button";
+        remove.innerHTML = CROSS;
+        remove.title = "Remove from set";
+        const label = `Remove ${spec.name || "Untitled"} from the set`;
+        remove.setAttribute("aria-label", label);
+        // Asks for a second click rather than a dialog, as deleting a game shelf does.
+        const disarm = () => {
+          if (!remove.classList.contains("armed")) return;
+          remove.classList.remove("armed");
+          remove.innerHTML = CROSS;
+          remove.title = "Remove from set";
+          remove.setAttribute("aria-label", label);
+        };
+        remove.addEventListener("click", () => {
+          if (remove.classList.contains("armed")) return removeImage(spec);
+          remove.classList.add("armed");
+          remove.textContent = "Confirm";
+          remove.title = "Click again to remove";
+          remove.setAttribute("aria-label", `Click again to remove ${spec.name || "Untitled"} from the set`);
+        });
+        remove.addEventListener("blur", disarm);
+        li.addEventListener("pointerleave", disarm);
+        li.append(remove);
+      }
       return li;
     }),
   );
-  addGameEl.replaceChildren(
-    new Option(gameShelves.length ? "Add a game shelf..." : "No game shelves yet", ""),
-    ...gameShelves.map((shelf) => new Option(shelf.name, shelf.id)),
-  );
-  addGameEl.disabled = gameShelves.length === 0;
   shelfListEl.replaceChildren(
     ...gameShelves.map((shelf) => {
       const li = el("li", "ex-shelf");
       const count = shelf.levels.reduce((n, level) => n + level.length, 0);
       li.append(el("span", "ex-shelf-name", shelf.name), el("span", "ex-shelf-meta muted", `${count}`));
+      const add = el("button", "link", "Add");
+      add.type = "button";
+      add.setAttribute("aria-label", `Add ${shelf.name} to the set`);
+      add.addEventListener("click", () => addImage(defaults({ kind: "game", shelfId: shelf.id }, shelf.name)));
       const edit = el("button", "link", "Edit");
       edit.type = "button";
       edit.setAttribute("aria-label", `Edit ${shelf.name}`);
       edit.addEventListener("click", () => void openEditor(shelf));
-      li.append(edit);
+      li.append(add, edit);
       return li;
     }),
   );
@@ -338,12 +652,27 @@ function renderList() {
 }
 
 function updateBar() {
-  const ticked = images.filter((spec) => spec.included).length;
-  tickedEl.textContent = ticked === 1 ? "1 picture ticked" : `${ticked} pictures ticked`;
-  saveEl.disabled = busy || ticked === 0;
-  postEl.disabled = busy || ticked === 0;
-  copyEl.disabled = busy || !selected();
-  saveEl.textContent = ticked > 1 ? "Save PNGs..." : "Save PNG...";
+  const all = scope === "all" && images.length > 1;
+  scopeEl.hidden = images.length <= 1;
+  for (const button of scopeEl.querySelectorAll<HTMLButtonElement>("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.scope === (all ? "all" : "one")));
+    if (button.dataset.scope === "all") button.textContent = `All ${images.length}`;
+  }
+  saveEl.disabled = busy || (!all && !selected());
+  postEl.disabled = busy || (!all && !selected());
+  // The clipboard holds one picture.
+  copyEl.disabled = busy || all || !selected();
+  // Animated backdrops are saved and posted moving; the clipboard takes a still.
+  const current = selected();
+  const animated = current !== null && animatedBackdrop(current) !== null;
+  copyEl.title = all
+    ? "Copy takes one shelf at a time. Choose This shelf."
+    : animated
+      ? "Copies a still picture. Save or Post keeps the backdrop moving."
+      : "";
+  if (all) saveEl.textContent = images.some((spec) => animatedBackdrop(spec)) ? "Save pictures..." : "Save PNGs...";
+  else saveEl.textContent = animated ? "Save GIF..." : "Save PNG...";
+  postEl.textContent = all ? `Post ${images.length} to Steam` : "Post to Steam";
 }
 
 /* ---------------------------------------------------------------- Options */
@@ -379,6 +708,7 @@ function segmented<T extends string>(label: string, choices: [T, string][], valu
 
 const PLUS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12" /></svg>';
 const MINUS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12" /></svg>';
+const CROSS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17" /></svg>';
 
 /** A stepper showing `value`, or `empty` for `null`, between `min` and `max`. */
 function stepper(label: string, value: number | null, min: number, max: number, set: (value: number | null) => void, empty = "All") {
@@ -449,7 +779,7 @@ function textInput(label: string, value: string, placeholder: string, set: (valu
 async function renderOptions() {
   const spec = selected();
   if (!spec) {
-    optionsEl.replaceChildren(el("p", "muted", "Add a picture to the set."));
+    optionsEl.replaceChildren(el("p", "muted", "Add a shelf to the set."));
     return;
   }
   const shelf = shelfOf(spec);
@@ -491,20 +821,26 @@ async function renderOptions() {
   }
 
   const content: HTMLElement[] = [];
-  if (!shelf) {
+  if (shelf) {
+    const edit = el("button", "btn", "Edit game shelf");
+    edit.type = "button";
+    edit.addEventListener("click", () => void openEditor(shelf));
+    content.push(row(shelf.name, edit, "Its achievements and art"));
+  } else {
     const main = await loadMainShelf().catch(() => null);
     if (selected() !== spec) return;
     const trophyMax = main?.trophyRows ?? 1;
     const recentMax = main?.rows ?? 0;
     content.push(
-      row("Trophy levels", stepper("Trophy levels", spec.trophyLevels, 0, trophyMax, (v) => update({ trophyLevels: v }))),
+      row("Trophy levels", stepper("Trophy levels", spec.trophyLevels, 0, trophyMax, (v) => update({ trophyLevels: v }, { list: true, options: true }))),
     );
     if (recentMax > 0) {
-      content.push(row("Recent levels", stepper("Recent levels", spec.recentLevels, 0, recentMax, (v) => update({ recentLevels: v }))));
+      content.push(row("Recent levels", stepper("Recent levels", spec.recentLevels, 0, recentMax, (v) => update({ recentLevels: v }, { list: true, options: true }))));
     }
   }
   const layoutAuto = spec.perRail === null && spec.columns === null;
-  content.push(
+  const layout: HTMLElement[] = [];
+  layout.push(
     row(
       "Layout",
       segmented("Layout", [["auto", "Best fit"], ["custom", "Custom"]], layoutAuto ? "auto" : "custom", (choice) =>
@@ -513,15 +849,15 @@ async function renderOptions() {
     ),
   );
   if (!layoutAuto) {
-    content.push(
-      row("Per rail", stepper("Achievements a rail", spec.perRail, 1, 12, (v) => update({ perRail: v ?? 12 }), "12")),
-      row("Columns", stepper("Columns of rails", spec.columns, 1, 4, (v) => update({ columns: v ?? 4 }), "4")),
+    layout.push(
+      row("Per level", stepper("Achievements per level", spec.perRail, 1, 12, (v) => update({ perRail: v ?? 12 }), "12")),
+      row("Columns", stepper("Columns of levels", spec.columns, 1, 4, (v) => update({ columns: v ?? 4 }), "4")),
     );
   }
 
   const backgrounds: [BackgroundKind, string][] = shelf
     ? [["cinematic", "Store art"], ["bench", "Dark"], ["solid", "Colour"]]
-    : [["bench", "Dark"], ["solid", "Colour"]];
+    : [["bench", "Dark"], ["solid", "Colour"], ["cinematic", "Picture"]];
   const background = backgrounds.some(([kind]) => kind === spec.background) ? spec.background : backgrounds[0][0];
   const look = group("Background", segmented("Background", backgrounds, background, (kind) => update({ background: kind })));
   if (background === "solid") {
@@ -535,6 +871,38 @@ async function renderOptions() {
     });
     look.append(row("Colour", color));
   }
+  if (background === "cinematic" && !shelf) {
+    const choose = el("label", "btn ex-file", spec.picture ? "Change picture..." : "Choose a picture...");
+    const file = el("input", "");
+    file.type = "file";
+    file.accept = "image/png,image/jpeg,image/webp,image/gif";
+    file.hidden = true;
+    file.addEventListener("change", async () => {
+      const picked = file.files?.[0];
+      file.value = "";
+      if (!picked) return;
+      try {
+        showStatus(statusEl, "Keeping your picture…");
+        spec.picture = await keepPicture(picked);
+        showStatus(statusEl, "");
+        changed({ options: true });
+      } catch (err) {
+        showStatus(statusEl, String(err));
+      }
+    });
+    choose.append(file);
+    look.append(
+      choose,
+      slider("Darken", spec.dim ?? PICTURE_DIM, 0, 0.9, 0.05, (dim) => {
+        spec.dim = dim;
+        changed();
+      }),
+      slider("Blur", spec.blur ?? PICTURE_BLUR, 0, 24, 1, (blur) => {
+        spec.blur = blur;
+        changed();
+      }),
+    );
+  }
   if (background === "cinematic" && shelf) {
     look.append(
       slider("Darken", spec.dim ?? shelf.backdropDim, 0, 0.9, 0.05, (dim) => {
@@ -546,10 +914,6 @@ async function renderOptions() {
         changed();
       }),
     );
-    const edit = el("button", "link", "Change the art in the game shelf");
-    edit.type = "button";
-    edit.addEventListener("click", () => void openEditor(shelf));
-    look.append(edit);
   }
 
   const titleDefault = shelf ? shelf.name : "";
@@ -559,36 +923,61 @@ async function renderOptions() {
       spec.title = title === titleDefault ? null : title;
       changed();
     }),
-    toggle("Figures under the title", spec.stats, (stats) => update({ stats }, {})),
-    toggle("Rail nameplates", spec.labels, (labels) => update({ labels }, {}), "Trophies and Recent"),
+    toggle("Achievement count and play time", spec.stats, (stats) => update({ stats }, {}), "Under the title"),
+    toggle("Level nameplates", spec.labels, (labels) => update({ labels }, {}), "Trophies and Recent"),
     toggle("Achievement Shelf mark", spec.mark, (mark) => update({ mark }, {})),
   );
 
-  const remove = el("button", "link ex-remove", "Remove from the set");
+  const remove = el("button", "link ex-remove", "Remove from set");
   remove.type = "button";
   remove.disabled = images.length <= 1;
-  remove.addEventListener("click", () => {
-    images = images.filter((s) => s !== spec);
-    selectedId = images[0]?.id ?? null;
-    changed({ list: true, options: true });
-  });
+  remove.addEventListener("click", () => removeImage(spec));
   const duplicate = el("button", "link", "Duplicate");
   duplicate.type = "button";
-  duplicate.addEventListener("click", () => {
-    const copy = { ...structuredClone(spec), id: newId(), name: `${spec.name} copy` };
-    images.splice(images.indexOf(spec) + 1, 0, copy);
-    selectedId = copy.id;
-    changed({ list: true, options: true });
-  });
+  duplicate.addEventListener("click", () => duplicateImage(spec));
   const actions = el("div", "ex-spec-actions");
   actions.append(duplicate, remove);
 
-  optionsEl.replaceChildren(group("Picture", nameInput), sizeGroup, group("Shelf", ...content), look, words, actions);
+  // Layout and text are tuned now and then; they wait behind "More options".
+  const more = el("details", "ex-more");
+  more.open = moreOpen;
+  more.addEventListener("toggle", () => (moreOpen = more.open));
+  const summary = el("summary", "ex-more-summary", "More options");
+  more.append(summary, group("Layout", ...layout), words);
+  optionsEl.replaceChildren(group("Shelf", nameInput, ...content), sizeGroup, look, more, actions);
 }
 
 /* ---------------------------------------------------------------- Drawing */
 
 const slotsOf = (items: ShelfItem[]) => items.map((item) => slotElement(item));
+
+/** The trophy and recent levels of the main shelf that `spec` shows. */
+function mainLevels(main: Shelf, spec: ImageSpec): { trophies: ShelfItem[][]; recent: ShelfItem[][] } {
+  const trophies = main.trophies
+    .slice(0, Math.min(spec.trophyLevels ?? main.trophyRows, main.trophyRows))
+    .map((level) => level.slice(0, main.perRow));
+  const recent: ShelfItem[][] = [];
+  const recentCount = Math.min(spec.recentLevels ?? main.rows, main.rows);
+  for (let r = 0; r < recentCount; r++) recent.push(main.items.slice(r * main.perRow, (r + 1) * main.perRow));
+  return { trophies, recent };
+}
+
+/** How many trophies and recent achievements the picture `spec` describes shows, for its card. */
+async function countsLine(spec: ImageSpec): Promise<string> {
+  const shelf = shelfOf(spec);
+  let trophies: number;
+  let recent: number | null = null;
+  if (shelf) {
+    trophies = (await loadView(shelf.id)).levels.reduce((n, level) => n + level.length, 0);
+  } else {
+    const levels = mainLevels(await loadMainShelf(), spec);
+    trophies = levels.trophies.flat().length;
+    recent = levels.recent.flat().length;
+  }
+  const parts = [trophies === 1 ? "1 Trophy" : `${trophies} Trophies`];
+  if (recent !== null) parts.push(`${recent} Recent`);
+  return parts.join(" · ");
+}
 
 /** The figures printed under a picture's title. */
 function statsLine(items: ShelfItem[], playtime: number | null): string {
@@ -612,16 +1001,25 @@ async function buildFrame(spec: ImageSpec): Promise<HTMLElement> {
   const shelf = shelfOf(spec);
   if (!shelf) {
     const main = await loadMainShelf();
-    const trophies = main.trophies.slice(0, Math.min(spec.trophyLevels ?? main.trophyRows, main.trophyRows));
-    const recentCount = Math.min(spec.recentLevels ?? main.rows, main.rows);
-    const levels: FrameLevel[] = trophies.map((level) => ({ trophy: true, slots: slotsOf(level.slice(0, main.perRow)) }));
-    for (let r = 0; r < recentCount; r++) {
-      levels.push({ trophy: false, slots: slotsOf(main.items.slice(r * main.perRow, (r + 1) * main.perRow)) });
+    const { trophies, recent } = mainLevels(main, spec);
+    const levels: FrameLevel[] = [
+      ...trophies.map((level) => ({ trophy: true, slots: slotsOf(level) })),
+      ...recent.map((level) => ({ trophy: false, slots: slotsOf(level) })),
+    ];
+    const shown = [...trophies.flat(), ...recent.flat()];
+    let background: FrameBackground = { kind: "bench" };
+    if (spec.background === "solid") background = solid;
+    else if (spec.background === "cinematic") {
+      background = {
+        kind: "cinematic",
+        image: spec.picture ? await keptBackdrop(spec.picture) : null,
+        dim: spec.dim ?? PICTURE_DIM,
+        blur: spec.blur ?? PICTURE_BLUR,
+      };
     }
-    const shown = [...trophies.flat(), ...main.items.slice(0, recentCount * main.perRow)];
     return exportFrame(levels, main.perRow, {
       ...base,
-      background: spec.background === "solid" ? solid : { kind: "bench" },
+      background,
       title: spec.title || undefined,
       subtitle: spec.title && spec.stats ? statsLine(shown, null) : undefined,
     });
@@ -702,6 +1100,43 @@ async function renderPng(spec: ImageSpec): Promise<string> {
   return pngBase64(await renderCanvas(await buildFrame(spec), FRAME_SCALE));
 }
 
+/** How far `.export-backdrop` overhangs the frame on each side (shelf.css), in CSS pixels. */
+const BACKDROP_BLEED = 24;
+
+/** The kept GIF behind `spec`, when its backdrop is one; it is exported animated. */
+function animatedBackdrop(spec: ImageSpec): string | null {
+  if (spec.background !== "cinematic") return null;
+  const shelf = shelfOf(spec);
+  const name = shelf ? (shelf.backdrop?.kind === "file" ? shelf.backdrop.name : null) : spec.picture;
+  return name?.endsWith(".gif") ? name : null;
+}
+
+/**
+ * The picture `spec` describes, base64: an animated GIF when its backdrop moves, otherwise a
+ * PNG. The page draws a GIF's first frame only, so for an animated one it draws everything but
+ * the backdrop, and the backend puts each of the backdrop's frames under that.
+ */
+async function renderExport(spec: ImageSpec, forSteam: boolean): Promise<string> {
+  const backdrop = animatedBackdrop(spec);
+  if (backdrop) {
+    const holder = await buildFrame(spec);
+    holder.querySelector(".export-backdrop")?.remove();
+    const frame = holder.querySelector<HTMLElement>(".export-frame");
+    if (frame) frame.style.background = "transparent";
+    const shelf = shelfOf(spec);
+    const blur = clamp(spec.blur ?? (shelf ? shelf.backdropBlur : PICTURE_BLUR), 0, 40);
+    const animated = await invoke<string | null>("animate_export", {
+      overlay: await pngBase64(await renderCanvas(holder, FRAME_SCALE)),
+      backdrop,
+      blur: blur * FRAME_SCALE,
+      bleed: BACKDROP_BLEED * FRAME_SCALE,
+      forSteam,
+    });
+    if (animated) return animated;
+  }
+  return renderPng(spec);
+}
+
 async function renderBlob(spec: ImageSpec): Promise<Blob> {
   const canvas = await renderCanvas(await buildFrame(spec), FRAME_SCALE);
   return new Promise((resolve, reject) =>
@@ -725,12 +1160,18 @@ async function exporting(work: () => Promise<void>) {
   }
 }
 
-async function tickedPngs(): Promise<{ name: string; png: string }[]> {
-  const ticked = images.filter((spec) => spec.included);
+/** The pictures Save and Post take: the selected one, or all of them. */
+const exported = () => (scope === "all" ? images : images.filter((spec) => spec.id === selectedId));
+
+/** The pictures Save and Post take, drawn; animated ones made small enough for Steam when `forSteam`. */
+async function exportedImages(forSteam: boolean): Promise<{ name: string; image: string }[]> {
+  const specs = exported();
   const out = [];
-  for (const [i, spec] of ticked.entries()) {
-    showStatus(statusEl, `Drawing ${i + 1} of ${ticked.length}…`);
-    out.push({ name: spec.name.trim() || "Achievement Shelf", png: await renderPng(spec) });
+  for (const [i, spec] of specs.entries()) {
+    // An animation takes a while: each of its frames is drawn and encoded.
+    const doing = animatedBackdrop(spec) ? "Animating" : "Drawing";
+    showStatus(statusEl, specs.length > 1 ? `${doing} ${i + 1} of ${specs.length}…` : `${doing}…`);
+    out.push({ name: spec.name.trim() || "Achievement Shelf", image: await renderExport(spec, forSteam) });
   }
   return out;
 }
@@ -750,37 +1191,63 @@ copyEl.addEventListener("click", () => {
 
 saveEl.addEventListener("click", () =>
   void exporting(async () => {
-    const pngs = await tickedPngs();
+    const images = await exportedImages(false);
     showStatus(statusEl, "Choose where to save…");
-    const where = await invoke<string | null>("save_export_images", { images: pngs });
+    const where = await invoke<string | null>("save_export_images", { images });
     showStatus(statusEl, where ? `Saved to ${where}` : "");
   }),
 );
 
-postEl.addEventListener("click", () =>
+postEl.addEventListener("click", async () => {
+  if (busy || postConfirmEl.open) return;
+  // Asks first: posted artwork is public on the Steam profile at once, and the upload agrees to
+  // Steam's terms for it.
+  const count = scope === "all" ? images.length : 1;
+  postConfirmOkEl.textContent = count > 1 ? `Post ${count} publicly` : "Post publicly";
+  // Only an earlier post's pictures are replaced; a first post replaces nothing.
+  const replaces = await invoke<boolean>("steam_community_has_posted").catch(() => false);
+  if (busy || postConfirmEl.open) return;
+  postConfirmReplaceEl.hidden = !replaces;
+  postConfirmEl.returnValue = "";
+  postConfirmEl.showModal();
+});
+// A click on the backdrop, outside the box, cancels.
+postConfirmEl.addEventListener("click", (event) => {
+  if (event.target === postConfirmEl) postConfirmEl.close("cancel");
+});
+postConfirmEl.addEventListener("close", () => {
+  if (postConfirmEl.returnValue !== "post" || busy) return;
   void exporting(async () => {
-    const pngs = await tickedPngs();
+    const images = await exportedImages(true);
+    const replacing = !postConfirmReplaceEl.hidden ? ", replacing your last set" : "";
     showStatus(statusEl, "Posting to Steam…");
-    const urls = await invoke<string[]>("post_images_to_steam", { images: pngs });
+    const urls = await invoke<string[]>("post_images_to_steam", { images });
     showStatus(
       statusEl,
       urls.length === 1
-        ? "Posted, replacing your last set. Pick it in a Featured Artwork Showcase to show it on your profile."
-        : `Posted ${urls.length} pictures, replacing your last set. Choose them in your profile's showcases.`,
+        ? `Posted publicly to your Steam profile's artwork${replacing}. Pick it in a Featured Artwork Showcase to feature it.`
+        : `Posted ${urls.length} shelves publicly to your Steam profile's artwork${replacing}. Choose them in your profile's showcases to feature them.`,
     );
-  }),
-);
+  });
+});
 
 listen<[number, number]>("steam-post-progress", ({ payload: [done, total] }) => {
   if (busy) showStatus(statusEl, total > 1 ? `Posting ${done} of ${total} to Steam…` : "Posting to Steam…");
 });
 
 addMainEl.addEventListener("click", () => addImage(defaults({ kind: "main" }, "My shelf")));
-addGameEl.addEventListener("change", () => {
-  const shelf = gameShelves.find((s) => s.id === addGameEl.value);
-  addGameEl.value = "";
-  if (shelf) addImage(defaults({ kind: "game", shelfId: shelf.id }, shelf.name));
-});
+newShelfEl.addEventListener("click", () => void openEditor(null));
+for (const button of scopeEl.querySelectorAll<HTMLButtonElement>("button")) {
+  button.addEventListener("click", () => {
+    scope = button.dataset.scope === "all" ? "all" : "one";
+    try {
+      localStorage.setItem(SCOPE_KEY, scope);
+    } catch {
+      // Remembering it is only a convenience.
+    }
+    updateBar();
+  });
+}
 
 /* ---------------------------------------------------------------- Game shelf editor */
 
@@ -865,7 +1332,8 @@ async function openEditor(shelf: GameShelf | null) {
   showView("editor");
   showStatus(editorStatusEl, "");
   deleteArmed = false;
-  editorDeleteEl.textContent = "Delete shelf";
+  editorDeleteEl.textContent = "Delete game shelf";
+  editorDeleteEl.classList.remove("armed");
   editorDeleteEl.hidden = !shelf;
   draft = shelf ? structuredClone(shelf) : null;
   draftGame = null;
@@ -1004,7 +1472,7 @@ function togglePick(item: PickerItem) {
     const entry = { source: item.source, gameId: item.gameId, apiName: item.apiName };
     if (roomy) roomy.push(entry);
     else if (draft.levels.length < MAX_LEVELS) draft.levels.push([entry]);
-    else return showStatus(editorStatusEl, "The shelf is full. Make the rails longer or take one off.");
+    else return showStatus(editorStatusEl, "This game shelf is full. Fit more achievements on each level, or take some off.");
   }
   showStatus(editorStatusEl, "");
   renderEditor();
@@ -1058,7 +1526,7 @@ function renderOrder() {
       const rail = el("div", "ex-level");
       rail.dataset.level = String(li);
       const head = el("div", "ex-level-head");
-      head.append(el("span", "ex-level-name", `Rail ${li + 1}`), el("span", "muted", `${level.length}/${draft!.perRow}`));
+      head.append(el("span", "ex-level-name", `Level ${li + 1}`), el("span", "muted", `${level.length}/${draft!.perRow}`));
       if (level.length === 0) {
         const remove = el("button", "link", "Remove");
         remove.type = "button";
@@ -1199,13 +1667,7 @@ backdropFileEl.addEventListener("change", async () => {
   if (!file || !draft) return;
   try {
     showStatus(editorStatusEl, "Keeping your picture…");
-    const base64 = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(file);
-    });
-    const name = await invoke<string>("save_backdrop", { image: base64 });
+    const name = await keepPicture(file);
     draft.backdrop = { kind: "file", name };
     backdropChosen = true;
     showStatus(editorStatusEl, "");
@@ -1310,22 +1772,16 @@ editorDeleteEl.addEventListener("click", async () => {
   if (!deleteArmed) {
     deleteArmed = true;
     editorDeleteEl.textContent = "Click again to delete";
+    editorDeleteEl.classList.add("armed");
     return;
   }
   const id = draft.id;
-  await invoke("delete_game_shelf", { id }).catch(console.error);
-  gameShelves = gameShelves.filter((s) => s.id !== id);
-  views.delete(id);
-  images = images.filter((spec) => spec.source.kind !== "game" || spec.source.shelfId !== id);
-  if (images.length === 0) images = [defaults({ kind: "main" }, "My shelf")];
-  if (!images.some((spec) => spec.id === selectedId)) selectedId = images[0].id;
   draft = null;
   draftGame = null;
   showView("pictures");
-  changed({ list: true, options: true });
+  await deleteShelf(id);
 });
 
-newShelfEl.addEventListener("click", () => void openEditor(null));
 
 /* ---------------------------------------------------------------- Start */
 
@@ -1336,6 +1792,7 @@ listen("achievements-updated", () => {
   picker = null;
   if (document.body.dataset.view === "pictures") {
     schedulePreview();
+    renderList();
     void renderOptions();
   }
 });
@@ -1346,4 +1803,5 @@ async function start() {
   changed({ list: true, options: true });
 }
 
+uiScaleControls();
 void start();

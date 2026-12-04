@@ -29,8 +29,10 @@ const WEBVIEW_DIR: &str = "steam-webview";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const PAGE_TIMEOUT: Duration = Duration::from_secs(60);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+/// How often the window's page is checked while waiting on it.
+const POLL: Duration = Duration::from_millis(150);
 /// Steam takes artwork up to 5 MB; the picture is made smaller until it fits under this.
-const MAX_BYTES: usize = 4_500_000;
+pub const MAX_BYTES: usize = 4_500_000;
 /// The image is handed to the page in pieces of this many base64 characters.
 const CHUNK: usize = 512 * 1024;
 const TITLE: &str = "Achievement Shelf";
@@ -55,8 +57,14 @@ struct Picture {
 }
 
 /// `png` as a picture Steam takes: as it is when small enough, otherwise as a JPEG, made smaller
-/// until it fits.
+/// until it fits. An animated GIF goes as it is, made to fit when it was drawn (`animate_export`).
 fn fit(png: Vec<u8>, title: String) -> Result<Picture, String> {
+    if let Some((width, height)) = crate::animated::gif_size(&png) {
+        if png.len() > MAX_BYTES {
+            return Err("The animated shelf is too large to post.".into());
+        }
+        return Ok(Picture { bytes: png, title, width, height, mime: "image/gif", file_name: "achievement-shelf.gif" });
+    }
     let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
         .map_err(|e| format!("The shelf picture couldn't be read: {e}"))?;
     let (width, height) = (image.width(), image.height());
@@ -85,31 +93,40 @@ fn fit(png: Vec<u8>, title: String) -> Result<Picture, String> {
     }
 }
 
-/// Where the window's page is: host, path, ready state, and whether it shows the upload form.
+/// Where the window's page is: host, path, ready state, whether it shows the upload form, and
+/// whether it is a page the window was sent away from ([`go_to_upload_form`]) and not left yet.
 struct Place {
     host: String,
     path: String,
     ready: bool,
     has_form: bool,
+    leaving: bool,
 }
 
 fn place(window: &WebviewWindow) -> Place {
     let state = webpage::eval(
         window,
         "[location.hostname, location.pathname, document.readyState, \
-         !!document.querySelector('form input[type=file]')].join('|')",
+         !!document.querySelector('form input[type=file]'), !!window.__shelfLeaving].join('|')",
     )
     .unwrap_or_default();
-    let mut parts = state.as_str().unwrap_or_default().splitn(4, '|');
+    let mut parts = state.as_str().unwrap_or_default().splitn(5, '|');
     let mut next = || parts.next().unwrap_or_default().to_string();
-    let (host, path, ready, has_form) = (next(), next(), next(), next());
-    Place { host, path, ready: ready == "complete", has_form: has_form == "true" }
+    let (host, path, ready, has_form, leaving) = (next(), next(), next(), next(), next());
+    Place { host, path, ready: ready == "complete", has_form: has_form == "true", leaving: leaving == "true" }
 }
 
 impl Place {
     fn on_upload_form(&self) -> bool {
-        self.ready && self.host == HOST && self.path.starts_with(UPLOAD_PATH) && self.has_form
+        self.ready && !self.leaving && self.host == HOST && self.path.starts_with(UPLOAD_PATH) && self.has_form
     }
+}
+
+/// Sends the window to the upload form. The page it leaves is marked first, so it is never
+/// taken for the form while the new one loads.
+fn go_to_upload_form(window: &WebviewWindow) -> Result<(), String> {
+    let _ = webpage::eval(window, "window.__shelfLeaving=true");
+    window.navigate(UPLOAD_URL.parse().map_err(|e| format!("{e}"))?).map_err(|e| e.to_string())
 }
 
 /// Whether the window has a Steam Community session. Not on the main thread: reading cookies
@@ -142,11 +159,12 @@ fn show(window: &WebviewWindow) {
     let _ = window.set_focus();
 }
 
-/// Waits until the window shows the upload form, showing it for the user to sign in when Steam
-/// asks them to.
-fn reach_upload_form(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
-    let _ = window.navigate(UPLOAD_URL.parse().map_err(|e| format!("{e}"))?);
-    std::thread::sleep(Duration::from_secs(1));
+/// Waits until the window shows a fresh upload form, showing it for the user to sign in when
+/// Steam asks them to. `loading` when the window is already on its way to the form, just opened.
+fn reach_upload_form(app: &AppHandle, window: &WebviewWindow, loading: bool) -> Result<(), String> {
+    if !loading {
+        let _ = go_to_upload_form(window);
+    }
     let started = Instant::now();
     let mut shown = false;
     let mut last_navigation = Instant::now();
@@ -174,14 +192,14 @@ fn reach_upload_form(app: &AppHandle, window: &WebviewWindow) -> Result<(), Stri
             && last_navigation.elapsed() > Duration::from_secs(5)
             && signed_in(window)
         {
-            let _ = window.navigate(UPLOAD_URL.parse().map_err(|e| format!("{e}"))?);
+            let _ = go_to_upload_form(window);
             last_navigation = Instant::now();
         }
         let limit = if shown { SIGN_IN_TIMEOUT } else { PAGE_TIMEOUT };
         if started.elapsed() > limit {
             return Err(if shown { "Sign-in timed out.".into() } else { "Steam Community didn't load.".into() });
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(POLL);
     }
 }
 
@@ -287,7 +305,7 @@ struct Page {
 fn next_page(window: &WebviewWindow, timeout: Duration) -> Option<Page> {
     let started = Instant::now();
     while started.elapsed() < timeout {
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(POLL);
         let Ok(state) = webpage::eval(
             window,
             "(function(){if(window.__shelfSent||document.readyState!=='complete')return null;\
@@ -378,11 +396,56 @@ fn delete_artwork(window: &WebviewWindow, id: &str) -> Result<Deleted, String> {
     Ok(Deleted::Gone)
 }
 
+/// Deletes the artworks `ids`, ones the app posted itself, all at once: each by a request from
+/// the window's page (a Steam Community one) carrying what the delete form sends. Returns the
+/// ones that are gone; any other is left to [`delete_artwork`], which goes through its page.
+fn delete_by_request(window: &WebviewWindow, ids: &[String]) -> Vec<String> {
+    // Every id is all digits (see `artwork_id`), so it is safe in the script. The answer is the
+    // address the request ended at, which, once deleted, is no longer the item's page.
+    let requests: Vec<String> = ids
+        .iter()
+        .map(|id| {
+            format!(
+                "fetch('/sharedfiles/delete',{{method:'POST',credentials:'same-origin',body:new URLSearchParams({{\
+                   sessionid:window.g_sessionID||decodeURIComponent((document.cookie.match(/(?:^|; )sessionid=([^;]+)/)||[])[1]||''),\
+                   id:'{id}',appid:'767'}})}})\
+                 .then(function(r){{return new Response(r.url,{{status:r.ok?200:500}});}})"
+            )
+        })
+        .collect();
+    let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
+    let answers = match webpage::fetch_all(window, &requests, PAGE_TIMEOUT) {
+        Ok(answers) => answers,
+        Err(e) => {
+            eprintln!("achievement-shelf: Steam: couldn't delete the old pictures at once: {e}");
+            return Vec::new();
+        }
+    };
+    ids.iter()
+        .zip(answers)
+        .filter(|(id, answer)| {
+            let ended_at = reqwest::Url::parse(&answer.body).ok();
+            answer.status == 200
+                && ended_at.is_some_and(|url| url.host_str() == Some(HOST) && !url.path().starts_with("/sharedfiles/delete"))
+                && artwork_id(&answer.body).as_deref() != Some(id.as_str())
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
 /// Deletes every picture in `posted` but those in `keep`, leaving in it the ones that couldn't be.
 fn delete_older(window: &WebviewWindow, posted: &mut Posted, keep: &[String]) {
+    let old: Vec<String> = posted.ids.iter().filter(|id| !keep.contains(id)).cloned().collect();
+    if old.is_empty() {
+        return;
+    }
+    let gone = delete_by_request(window, &old);
     posted.ids.retain(|id| {
         if keep.contains(id) {
             return true;
+        }
+        if gone.contains(id) {
+            return false;
         }
         match delete_artwork(window, id) {
             Ok(Deleted::Gone) => false,
@@ -395,6 +458,34 @@ fn delete_older(window: &WebviewWindow, posted: &mut Posted, keep: &[String]) {
     });
 }
 
+/// Whether the app has posted shelf pictures it hasn't deleted yet, which the next post replaces.
+pub fn has_posted(data_dir: &Path) -> bool {
+    !store::load::<Posted>(&posted_path(data_dir)).ids.is_empty()
+}
+
+/// Whether the Steam Community window's browser profile, which keeps its sign-in, is on disk.
+pub fn has_session(data_dir: &Path) -> bool {
+    webview_dir(data_dir).exists()
+}
+
+/// Signs out of Steam Community: closes its window and forgets its cookies, and the pictures
+/// posted from it, which a later sign-in to another account couldn't delete. Refused while a
+/// post is under way.
+pub fn disconnect(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
+    if POSTING.load(Ordering::SeqCst) {
+        return Err("Wait for the post to Steam to finish, then sign out.".into());
+    }
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let _ = window.clear_all_browsing_data();
+        let _ = window.destroy();
+    }
+    let _ = std::fs::remove_file(posted_path(data_dir));
+    // The browser may still hold the folder for a moment after its window closes; then the
+    // cookies are cleared from it on the next sign-out instead.
+    let _ = std::fs::remove_dir_all(webview_dir(data_dir));
+    Ok(())
+}
+
 /// The longest artwork title sent; Steam's form takes more, but a title is a name, not a caption.
 const MAX_TITLE: usize = 120;
 
@@ -405,9 +496,9 @@ fn artwork_title(title: Option<&str>) -> String {
     if title.is_empty() { TITLE.to_string() } else { title.to_string() }
 }
 
-/// One picture to post: a PNG and the title it is posted under.
+/// One picture to post: a PNG (or an animated GIF) and the title it is posted under.
 pub struct Artwork {
-    pub png: Vec<u8>,
+    pub image: Vec<u8>,
     pub title: Option<String>,
 }
 
@@ -440,10 +531,11 @@ async fn post_once(
     progress: impl Fn(usize, usize) + Send + 'static,
 ) -> Result<Vec<String>, String> {
     let pictures = tauri::async_runtime::spawn_blocking(move || {
-        pictures.into_iter().map(|p| fit(p.png, artwork_title(p.title.as_deref()))).collect::<Result<Vec<_>, _>>()
+        pictures.into_iter().map(|p| fit(p.image, artwork_title(p.title.as_deref()))).collect::<Result<Vec<_>, _>>()
     })
     .await
     .map_err(|e| e.to_string())??;
+    let opening = app.get_webview_window(LABEL).is_none();
     let window = community_window(app, data_dir)?;
     let app = app.clone();
     let posted_path = posted_path(data_dir);
@@ -453,7 +545,8 @@ async fn post_once(
         let mut ids = Vec::with_capacity(total);
         for (i, picture) in pictures.iter().enumerate() {
             progress(i + 1, total);
-            reach_upload_form(&app, &window)?;
+            // A window just opened is already loading the form.
+            reach_upload_form(&app, &window, opening && i == 0)?;
             let url = upload(&window, picture)?;
             // Saved as soon as each is up, so a later failure or a crash doesn't lose it: it is
             // deleted after the next post that gets every picture up.
