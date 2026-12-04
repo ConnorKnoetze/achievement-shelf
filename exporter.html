@@ -65,6 +65,42 @@
       </form>
     </dialog>
 
+    <!-- Shown while posting: what to do in the Steam window that opens when the upload is done. -->
+    <dialog id="post-progress" class="ex-confirm ex-posting" aria-labelledby="post-progress-title">
+      <form method="dialog">
+        <h2 id="post-progress-title">Posting to Steam…</h2>
+        <div
+          id="post-progress-bar"
+          class="ex-progress"
+          role="progressbar"
+          aria-labelledby="post-progress-title"
+          aria-valuemin="0"
+          aria-valuemax="100"
+        >
+          <div class="ex-progress-fill"></div>
+        </div>
+        <p id="post-progress-status" class="ex-posting-status" role="status"></p>
+        <video
+          class="ex-posting-video"
+          src="/src/assets/steam-showcase.mp4"
+          width="960"
+          height="672"
+          muted
+          loop
+          playsinline
+          aria-label="Choosing an Artwork Showcase and picking the shelf in Steam's Showcase Manager"
+        ></video>
+        <ol class="ex-posting-steps">
+          <li>When it's up, Steam's Showcase Manager opens. In an empty showcase's menu, choose <b>Artwork Showcase / Featured Artwork Showcase</b>.</li>
+          <li>Click the pencil in the big slot and pick your shelf.</li>
+          <li>Click <b>Save</b> at the bottom of the page.</li>
+        </ol>
+        <div class="ex-confirm-actions">
+          <button id="post-progress-close" class="btn" type="submit" value="close">Hide</button>
+        </div>
+      </form>
+    </dialog>
+
     <!-- Game shelf editor: choose a game, then curate its achievements onto rails. -->
     <div class="ex-app ex-editor" id="editor-view" hidden>
       <aside class="ex-side ex-games">

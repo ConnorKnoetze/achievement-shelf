@@ -30,7 +30,7 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const PAGE_TIMEOUT: Duration = Duration::from_secs(60);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 /// How often the window's page is checked while waiting on it.
-const POLL: Duration = Duration::from_millis(150);
+const POLL: Duration = Duration::from_millis(500);
 /// Steam takes artwork up to 5 MB; the picture is made smaller until it fits under this.
 pub const MAX_BYTES: usize = 4_500_000;
 /// The image is handed to the page in pieces of this many base64 characters.
@@ -160,11 +160,11 @@ fn show(window: &WebviewWindow) {
 }
 
 /// Waits until the window shows a fresh upload form, showing it for the user to sign in when
-/// Steam asks them to. `loading` when the window is already on its way to the form, just opened.
-fn reach_upload_form(app: &AppHandle, window: &WebviewWindow, loading: bool) -> Result<(), String> {
-    if !loading {
-        let _ = go_to_upload_form(window);
-    }
+/// Steam asks them to. The form is always loaded afresh and given a moment to settle: posting
+/// sooner after it loads got pictures rejected by Steam.
+fn reach_upload_form(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
+    let _ = go_to_upload_form(window);
+    std::thread::sleep(Duration::from_secs(1));
     let started = Instant::now();
     let mut shown = false;
     let mut last_navigation = Instant::now();
@@ -255,12 +255,17 @@ fn upload(window: &WebviewWindow, picture: &Picture) -> Result<String, String> {
     )?;
     // Lets the page's script read the picture's size before the fields are filled in over it.
     std::thread::sleep(Duration::from_secs(1));
+    // Sent through the page's own SubmitItem, as its Save button does: it fills fields the upload
+    // needs, such as `cloudfilenameprefix`, and points the form at Steam's upload server. Sending
+    // the form without it gets the upload turned away to /workshop. Its complaints come as alerts,
+    // which would stall the page, so they are turned into errors here.
     run_step(
         window,
         "send Steam's form",
         &format!(
             "var form=document.querySelector('form input[type=file]').form;\
              if(!form)throw new Error('the file box is outside a form');\
+             if(typeof window.SubmitItem!=='function')throw new Error(\"Steam's upload page has changed\");\
              var set=function(name,value){{\
                var c=form.elements.namedItem(name);if(!c)return;\
                if(c.type==='checkbox'){{c.checked=true;}}else{{c.value=value;}}\
@@ -270,9 +275,13 @@ fn upload(window: &WebviewWindow, picture: &Picture) -> Result<String, String> {
              set('image_height','{height}');\
              set('visibility','0');\
              set('agree_terms','on');\
-             window.__shelfSent=true;\
              form.setAttribute('target','_self');\
-             HTMLFormElement.prototype.submit.call(form);\
+             var alert=window.alert;\
+             window.alert=function(message){{throw new Error(message);}};\
+             window.__shelfSent=true;\
+             try{{window.SubmitItem(false);}}\
+             catch(e){{window.__shelfSent=false;throw e;}}\
+             finally{{window.alert=alert;}}\
              return true;"
         ),
     )?;
@@ -284,9 +293,14 @@ fn upload(window: &WebviewWindow, picture: &Picture) -> Result<String, String> {
     if artwork_id(&page.url).is_some() {
         return Ok(page.url);
     }
-    eprintln!("achievement-shelf: Steam: the upload ended at {} ({})", page.path, page.error);
+    // What the page said, so a refusal Steam shows somewhere the error check doesn't look can still be seen.
+    let said = webpage::eval(window, "(document.body&&document.body.innerText||'').replace(/\\s+/g,' ').trim().slice(0,600)")
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    eprintln!("achievement-shelf: Steam: the upload ended at {} ({}); the page said: {said}", page.url, page.error);
     Err(if page.error.is_empty() {
-        "Steam didn't accept the picture.".into()
+        format!("Steam didn't accept the picture (it went to {}).", page.path)
     } else {
         format!("Steam didn't accept the picture: {}", page.error)
     })
@@ -396,56 +410,11 @@ fn delete_artwork(window: &WebviewWindow, id: &str) -> Result<Deleted, String> {
     Ok(Deleted::Gone)
 }
 
-/// Deletes the artworks `ids`, ones the app posted itself, all at once: each by a request from
-/// the window's page (a Steam Community one) carrying what the delete form sends. Returns the
-/// ones that are gone; any other is left to [`delete_artwork`], which goes through its page.
-fn delete_by_request(window: &WebviewWindow, ids: &[String]) -> Vec<String> {
-    // Every id is all digits (see `artwork_id`), so it is safe in the script. The answer is the
-    // address the request ended at, which, once deleted, is no longer the item's page.
-    let requests: Vec<String> = ids
-        .iter()
-        .map(|id| {
-            format!(
-                "fetch('/sharedfiles/delete',{{method:'POST',credentials:'same-origin',body:new URLSearchParams({{\
-                   sessionid:window.g_sessionID||decodeURIComponent((document.cookie.match(/(?:^|; )sessionid=([^;]+)/)||[])[1]||''),\
-                   id:'{id}',appid:'767'}})}})\
-                 .then(function(r){{return new Response(r.url,{{status:r.ok?200:500}});}})"
-            )
-        })
-        .collect();
-    let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
-    let answers = match webpage::fetch_all(window, &requests, PAGE_TIMEOUT) {
-        Ok(answers) => answers,
-        Err(e) => {
-            eprintln!("achievement-shelf: Steam: couldn't delete the old pictures at once: {e}");
-            return Vec::new();
-        }
-    };
-    ids.iter()
-        .zip(answers)
-        .filter(|(id, answer)| {
-            let ended_at = reqwest::Url::parse(&answer.body).ok();
-            answer.status == 200
-                && ended_at.is_some_and(|url| url.host_str() == Some(HOST) && !url.path().starts_with("/sharedfiles/delete"))
-                && artwork_id(&answer.body).as_deref() != Some(id.as_str())
-        })
-        .map(|(id, _)| id.clone())
-        .collect()
-}
-
 /// Deletes every picture in `posted` but those in `keep`, leaving in it the ones that couldn't be.
 fn delete_older(window: &WebviewWindow, posted: &mut Posted, keep: &[String]) {
-    let old: Vec<String> = posted.ids.iter().filter(|id| !keep.contains(id)).cloned().collect();
-    if old.is_empty() {
-        return;
-    }
-    let gone = delete_by_request(window, &old);
     posted.ids.retain(|id| {
         if keep.contains(id) {
             return true;
-        }
-        if gone.contains(id) {
-            return false;
         }
         match delete_artwork(window, id) {
             Ok(Deleted::Gone) => false,
@@ -535,7 +504,6 @@ async fn post_once(
     })
     .await
     .map_err(|e| e.to_string())??;
-    let opening = app.get_webview_window(LABEL).is_none();
     let window = community_window(app, data_dir)?;
     let app = app.clone();
     let posted_path = posted_path(data_dir);
@@ -545,8 +513,7 @@ async fn post_once(
         let mut ids = Vec::with_capacity(total);
         for (i, picture) in pictures.iter().enumerate() {
             progress(i + 1, total);
-            // A window just opened is already loading the form.
-            reach_upload_form(&app, &window, opening && i == 0)?;
+            reach_upload_form(&app, &window)?;
             let url = upload(&window, picture)?;
             // Saved as soon as each is up, so a later failure or a crash doesn't lose it: it is
             // deleted after the next post that gets every picture up.
