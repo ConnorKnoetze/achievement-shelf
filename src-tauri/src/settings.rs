@@ -27,6 +27,11 @@ pub const MIN_UI_SCALE: f64 = 0.75;
 pub const MAX_UI_SCALE: f64 = 1.5;
 /// How far one press of Ctrl + or Ctrl − changes the UI scale.
 pub const UI_SCALE_STEP: f64 = 0.05;
+/// Seconds each trophy stays in the Discord status in a slideshow. Discord accepts at most five
+/// status changes in 20 seconds, so the shortest stays well inside that.
+pub const DEFAULT_SLIDE_SECS: u64 = 20;
+pub const MIN_SLIDE_SECS: u64 = 10;
+pub const MAX_SLIDE_SECS: u64 = 120;
 
 /// Identifies one achievement across games and launchers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +76,34 @@ pub enum Theme {
     System,
 }
 
+/// What the user's Discord status shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiscordStatus {
+    /// Nothing: Achievement Shelf leaves the status alone.
+    #[default]
+    Off,
+    /// The latest unlock, leaving out hidden games.
+    Latest,
+    /// The achievement the user chose ([`Settings::discord_choice`]).
+    Chosen,
+    /// Each trophy on the shelf in turn, in shelf order.
+    Slideshow,
+}
+
+/// The achievement the user chose to show on Discord. Its title, game and icon are kept only to
+/// show it in the settings window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscordChoice {
+    pub key: TrophyKey,
+    pub title: String,
+    pub game_name: String,
+    /// The achievement's icon, as `get_icon` takes it. Missing in choices saved before it was kept.
+    #[serde(default)]
+    pub icon: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -99,6 +132,14 @@ pub struct Settings {
     pub trophy_levels: Vec<Vec<TrophyKey>>,
     /// Games the user hid from the picker, by game key (`source:gameId`).
     pub hidden_games: Vec<String>,
+    /// What the user's Discord status shows.
+    pub discord: DiscordStatus,
+    /// The achievement for [`DiscordStatus::Chosen`]. Kept when the status changes, so choosing
+    /// it again brings the same achievement back.
+    pub discord_choice: Option<DiscordChoice>,
+    /// Seconds each trophy is shown for [`DiscordStatus::Slideshow`], from [`MIN_SLIDE_SECS`]
+    /// to [`MAX_SLIDE_SECS`].
+    pub slide_secs: u64,
     /// The single list older versions saved, which filled the levels in turn. Moved into
     /// `trophy_levels` on load.
     #[serde(skip_serializing)]
@@ -118,6 +159,9 @@ impl Default for Settings {
             ui_scale: DEFAULT_UI_SCALE,
             trophy_levels: Vec::new(),
             hidden_games: Vec::new(),
+            discord: DiscordStatus::Off,
+            discord_choice: None,
+            slide_secs: DEFAULT_SLIDE_SECS,
             trophies: Vec::new(),
         }
     }
@@ -134,6 +178,7 @@ impl Settings {
             settings.set_scale(scale);
         }
         settings.set_ui_scale(settings.ui_scale);
+        settings.set_slide_secs(settings.slide_secs);
         let legacy = std::mem::take(&mut settings.trophies);
         if settings.trophy_levels.is_empty() {
             settings.trophy_levels = legacy.chunks(settings.per_row).map(<[_]>::to_vec).collect();
@@ -157,6 +202,7 @@ impl Settings {
         *self = Self {
             trophy_levels: std::mem::take(&mut self.trophy_levels),
             hidden_games: std::mem::take(&mut self.hidden_games),
+            discord_choice: self.discord_choice.take(),
             ..Self::default()
         };
     }
@@ -187,6 +233,11 @@ impl Settings {
         } else {
             DEFAULT_UI_SCALE
         };
+    }
+
+    /// Sets how long each trophy stays in a Discord slideshow, kept within the limits.
+    pub fn set_slide_secs(&mut self, secs: u64) {
+        self.slide_secs = secs.clamp(MIN_SLIDE_SECS, MAX_SLIDE_SECS);
     }
 
     /// Rows the window must fit: recent and trophy rows.
@@ -400,6 +451,9 @@ mod tests {
             ui_scale: MAX_UI_SCALE,
             trophy_levels: vec![vec![trophy.clone()]],
             hidden_games: vec!["steam:1".into()],
+            discord: DiscordStatus::Chosen,
+            discord_choice: Some(DiscordChoice { key: trophy.clone(), title: "Win".into(), game_name: "Game".into(), icon: String::new() }),
+            slide_secs: MAX_SLIDE_SECS,
             trophies: Vec::new(),
         };
         settings.reset();
@@ -407,6 +461,9 @@ mod tests {
         assert_eq!((settings.rows, settings.trophy_rows, settings.per_row), (defaults.rows, defaults.trophy_rows, defaults.per_row));
         assert_eq!((settings.on_top, settings.display, settings.scale, settings.theme), (false, None, None, Theme::default()));
         assert_eq!(settings.ui_scale, DEFAULT_UI_SCALE);
+        assert_eq!(settings.discord, DiscordStatus::Off);
+        assert_eq!(settings.slide_secs, DEFAULT_SLIDE_SECS);
+        assert!(settings.discord_choice.is_some(), "the chosen achievement is kept, like the trophies");
         assert_eq!(settings.trophy_levels, vec![vec![trophy]]);
         assert_eq!(settings.hidden_games, vec!["steam:1".to_string()]);
     }
@@ -491,6 +548,18 @@ mod tests {
         settings.trophy_levels = vec![keys(&["a", "gone", "b"]), keys(&["c"])];
         settings.move_trophies(vec![keys(&["b"]), keys(&["a", "c"])]).unwrap();
         assert_eq!(settings.trophy_levels, vec![keys(&["b", "gone"]), keys(&["a", "c"])]);
+    }
+
+    #[test]
+    fn slide_secs_stay_within_the_limits() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.slide_secs, DEFAULT_SLIDE_SECS);
+        settings.set_slide_secs(0);
+        assert_eq!(settings.slide_secs, MIN_SLIDE_SECS);
+        settings.set_slide_secs(10_000);
+        assert_eq!(settings.slide_secs, MAX_SLIDE_SECS);
+        let older: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(older.slide_secs, DEFAULT_SLIDE_SECS, "older settings get the default");
     }
 
     #[test]

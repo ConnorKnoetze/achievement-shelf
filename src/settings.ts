@@ -14,6 +14,11 @@ interface SettingsView {
   scaleIsDefault: boolean;
   onTop: boolean;
   autostart: boolean;
+  discord: DiscordStatus;
+  discordChoice: DiscordChoice | null;
+  slideSecs: number;
+  minSlideSecs: number;
+  maxSlideSecs: number;
   theme: Theme;
   uiScale: number;
   minUiScale: number;
@@ -21,6 +26,14 @@ interface SettingsView {
 }
 
 type Theme = "dark" | "light" | "system";
+type DiscordStatus = "off" | "latest" | "chosen" | "slideshow";
+
+interface DiscordChoice {
+  key: { source: string; gameId: string; apiName: string };
+  title: string;
+  gameName: string;
+  icon: string;
+}
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -31,6 +44,23 @@ const scaleValueEl = byId<HTMLOutputElement>("scale-value");
 const scaleResetEl = byId<HTMLButtonElement>("scale-reset");
 const onTopEl = byId<HTMLInputElement>("on-top");
 const autostartEl = byId<HTMLInputElement>("autostart");
+const discordStatusEl = byId<HTMLDivElement>("discord-status");
+const discordChoiceEl = byId<HTMLSpanElement>("discord-choice");
+const discordChoiceIconEl = byId<HTMLSpanElement>("discord-choice-icon");
+const discordModeEl = byId<HTMLSpanElement>("discord-mode");
+const discordChoiceRowEl = byId<HTMLDivElement>("discord-choice-row");
+const discordSlideRowEl = byId<HTMLDivElement>("discord-slide-row");
+const discordSlideEl = byId<HTMLInputElement>("discord-slide");
+const discordSlideValueEl = byId<HTMLOutputElement>("discord-slide-value");
+
+/** What each Discord status choice does, shown under the choices. */
+const DISCORD_MODES: Record<DiscordStatus, string> = {
+  off: "Your Discord status is left alone.",
+  latest: "Your latest unlock, leaving out hidden games.",
+  chosen: "The one achievement you choose.",
+  slideshow: "Each trophy on your shelf in turn.",
+};
+const discordChooseEl = byId<HTMLButtonElement>("discord-choose");
 const themeEl = byId<HTMLDivElement>("theme");
 const uiScaleEl = byId<HTMLInputElement>("ui-scale");
 const uiScaleValueEl = byId<HTMLOutputElement>("ui-scale-value");
@@ -79,6 +109,7 @@ let statusTimer: number | undefined;
 let draggingScale = false;
 /** Whether the UI size slider is held down. */
 let draggingUiScale = false;
+let draggingSlide = false;
 /** Whether a resize is on its way to the shelf, and the newest scale to send after it. */
 let sendingScale = false;
 let queuedScale: number | null = null;
@@ -90,9 +121,9 @@ function showStatus(text: string) {
   statusTimer = window.setTimeout(() => (statusEl.hidden = true), 5000);
 }
 
-/** Shows a slider's value as a percentage, and fills its track up to the thumb. */
-function showRange(slider: HTMLInputElement, output: HTMLOutputElement, value: number) {
-  output.textContent = `${Math.round(value * 100)}%`;
+/** Shows a slider's value (a percentage unless `text` says otherwise), and fills its track up to the thumb. */
+function showRange(slider: HTMLInputElement, output: HTMLOutputElement, value: number, text = `${Math.round(value * 100)}%`) {
+  output.textContent = text;
   const min = Number(slider.min);
   const max = Number(slider.max);
   const fill = max > min ? ((value - min) / (max - min)) * 100 : 0;
@@ -101,6 +132,7 @@ function showRange(slider: HTMLInputElement, output: HTMLOutputElement, value: n
 
 const showScale = (scale: number) => showRange(scaleEl, scaleValueEl, scale);
 const showUiScale = (scale: number) => showRange(uiScaleEl, uiScaleValueEl, scale);
+const showSlide = (secs: number) => showRange(discordSlideEl, discordSlideValueEl, secs, `${secs} s`);
 
 function render(view: SettingsView) {
   // Follows Windows' main display, whichever that is; the displays below pin the shelf to one.
@@ -118,6 +150,13 @@ function render(view: SettingsView) {
   scaleResetEl.disabled = view.scaleIsDefault;
   onTopEl.checked = view.onTop;
   autostartEl.checked = view.autostart;
+  showDiscord(view.discord, view.discordChoice);
+  discordSlideEl.min = String(view.minSlideSecs);
+  discordSlideEl.max = String(view.maxSlideSecs);
+  if (!draggingSlide) {
+    discordSlideEl.value = String(view.slideSecs);
+    showSlide(view.slideSecs);
+  }
   showTheme(view.theme);
   uiScaleEl.min = String(view.minUiScale);
   uiScaleEl.max = String(view.maxUiScale);
@@ -126,6 +165,58 @@ function render(view: SettingsView) {
     showUiScale(view.uiScale);
   }
   uiScaleResetEl.disabled = view.uiScale === 1;
+}
+
+function showDiscord(status: DiscordStatus, choice: DiscordChoice | null) {
+  for (const button of discordStatusEl.querySelectorAll<HTMLButtonElement>("button")) {
+    const value = button.dataset.discord as DiscordStatus;
+    button.setAttribute("aria-pressed", String(value === status));
+  }
+  discordModeEl.textContent = DISCORD_MODES[status];
+  // Each choice's own setting shows only while it is picked.
+  discordChoiceRowEl.hidden = status !== "chosen";
+  discordSlideRowEl.hidden = status !== "slideshow";
+  discordChoiceEl.textContent = choice
+    ? `${choice.title} · ${choice.gameName}`
+    : "None yet. Use Choose… and click an achievement.";
+  void showChoiceIcon(choice);
+}
+
+/** Drawn cup for an achievement without an icon, as on the shelf. */
+const FALLBACK_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M7 4h10v5a5 5 0 0 1-10 0V4z"/><path d="M7 6H4.5a2.5 2.5 0 0 0 2.9 3.9M17 6h2.5a2.5 2.5 0 0 1-2.9 3.9"/>' +
+  '<path d="M12 14v4M8.5 20h7"/></svg>';
+
+/** The choice whose icon is shown, so a settings update doesn't load it again. */
+let shownIconKey: string | null = null;
+
+async function showChoiceIcon(choice: DiscordChoice | null) {
+  const key = choice ? `${choice.key.source}|${choice.key.gameId}|${choice.key.apiName}|${choice.icon}` : "";
+  if (key === shownIconKey) return;
+  shownIconKey = key;
+  discordChoiceIconEl.innerHTML = FALLBACK_ICON;
+  if (!choice?.icon) return;
+  const args = { source: choice.key.source, gameId: choice.key.gameId, icon: choice.icon };
+  // The original shows at once; the enlarged icon replaces it when ready, which takes a moment
+  // the first time.
+  const original = invoke<string | null>("get_icon", args).catch(() => null);
+  const enlarged = invoke<string | null>("get_icon", { ...args, hd: true }).catch(() => null);
+  let showingEnlarged = false;
+  const show = async (url: string | null, isEnlarged: boolean) => {
+    // Another choice may have been made while this one loaded.
+    if (!url || shownIconKey !== key || showingEnlarged) return;
+    const img = document.createElement("img");
+    img.alt = "";
+    img.src = url;
+    // Decoded first, so the icon shown until now stays up meanwhile.
+    await img.decode().catch(() => {});
+    if (shownIconKey !== key || showingEnlarged) return;
+    showingEnlarged = isEnlarged;
+    discordChoiceIconEl.replaceChildren(img);
+  };
+  void original.then((url) => show(url, false));
+  await enlarged.then((url) => show(url, true));
 }
 
 function showTheme(theme: Theme) {
@@ -179,19 +270,29 @@ uiScaleEl.addEventListener("input", () => showUiScale(uiScaleEl.valueAsNumber));
 uiScaleEl.addEventListener("change", () => void call("set_app_ui_scale", { scale: uiScaleEl.valueAsNumber }));
 uiScaleEl.addEventListener("pointerdown", () => (draggingUiScale = true));
 uiScaleResetEl.addEventListener("click", () => void call("set_app_ui_scale", { scale: 1 }));
+// Saved when let go: each change restarts the trophy shown on Discord.
+discordSlideEl.addEventListener("input", () => showSlide(discordSlideEl.valueAsNumber));
+discordSlideEl.addEventListener("change", () => void call("set_discord_slide_secs", { secs: discordSlideEl.valueAsNumber }));
+discordSlideEl.addEventListener("pointerdown", () => (draggingSlide = true));
 for (const type of ["pointerup", "pointercancel"]) {
   window.addEventListener(type, () => {
     draggingScale = false;
     draggingUiScale = false;
+    draggingSlide = false;
   });
 }
 uiScaleControls();
 onTopEl.addEventListener("change", () => void call("set_keep_on_top", { value: onTopEl.checked }));
 autostartEl.addEventListener("change", () => void call("set_start_with_windows", { value: autostartEl.checked }));
+for (const button of discordStatusEl.querySelectorAll<HTMLButtonElement>("button")) {
+  button.addEventListener("click", () => void call("set_discord_status", { status: button.dataset.discord as DiscordStatus }));
+}
+discordChooseEl.addEventListener("click", () => void invoke("open_discord_picker").catch((err) => showStatus(String(err))));
 for (const button of themeEl.querySelectorAll<HTMLButtonElement>("button")) {
   button.addEventListener("click", () => void call("set_app_theme", { theme: button.dataset.theme as Theme }));
 }
 slidingSeg(themeEl);
+slidingSeg(discordStatusEl);
 
 // Resetting takes a second click within a few seconds, so a stray click changes nothing.
 const RESET_ARMED_FOR = 4000;
@@ -434,3 +535,16 @@ listen<{ version: string }>("update-available", ({ payload }) => offerUpdate(pay
 invoke<string | null>("get_available_update")
   .then((version) => version && offerUpdate(version))
   .catch(console.error);
+
+// Escape hides an open info tooltip until the pointer or focus leaves its button.
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  for (const info of document.querySelectorAll<HTMLElement>(".info:hover, .info:focus-within")) {
+    info.classList.add("info-dismissed");
+  }
+});
+for (const info of document.querySelectorAll<HTMLElement>(".info")) {
+  const reset = () => info.classList.remove("info-dismissed");
+  info.addEventListener("mouseleave", reset);
+  info.addEventListener("focusout", reset);
+}

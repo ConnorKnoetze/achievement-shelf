@@ -13,6 +13,7 @@ pub mod xbox;
 mod accounts;
 mod animated;
 mod browser;
+mod discord;
 mod exophase;
 mod game_shelves;
 mod hello;
@@ -23,6 +24,7 @@ mod release_notes;
 mod settings;
 mod share;
 mod store;
+mod upscale;
 mod webpage;
 mod watch;
 
@@ -52,8 +54,8 @@ use rarity::RarityCache;
 use retro::Retro;
 use rockstar::Rockstar;
 use settings::{
-    Settings, Theme, TrophyKey, DEFAULT_UI_SCALE, MAX_LEVELS, MAX_PER_ROW, MAX_SCALE, MAX_UI_SCALE, MIN_PER_ROW, MIN_SCALE,
-    MIN_UI_SCALE, UI_SCALE_STEP,
+    DiscordChoice, DiscordStatus, Settings, Theme, TrophyKey, DEFAULT_UI_SCALE, MAX_LEVELS, MAX_PER_ROW, MAX_SCALE, MAX_UI_SCALE, MIN_PER_ROW, MIN_SCALE,
+    MIN_UI_SCALE, UI_SCALE_STEP, MAX_SLIDE_SECS, MIN_SLIDE_SECS,
 };
 use steam::SteamPaths;
 use ubisoft::UbisoftPaths;
@@ -66,6 +68,8 @@ const SHELF_BASE_WIDTH: f64 = 64.0;
 const SLOT_WIDTH: f64 = 76.0;
 const ROW_HEIGHT: f64 = 128.0;
 const PICKER_LABEL: &str = "picker";
+/// Tells an open picker that its next click on an achievement chooses it for Discord.
+const DISCORD_PICK_EVENT: &str = "choose-for-discord";
 const SETTINGS_LABEL: &str = "settings";
 const EXPORTER_LABEL: &str = "exporter";
 const UPDATE_LABEL: &str = "updater";
@@ -127,6 +131,11 @@ struct AppState {
     psn: psn::Waker,
     /// Wakes the thread that syncs Rockstar Games.
     rockstar: rockstar::Waker,
+    /// Keeps the user's Discord status showing their latest achievement.
+    discord: discord::DiscordPresence,
+    /// Whether the shelf is drawn large enough for trophies to get enlarged icons
+    /// ([`wants_hd_icons`]); set each time the shelf is zoomed.
+    hd_trophy_icons: AtomicBool,
     /// Until when the picker may show hidden games again, after Windows Hello verified the
     /// user (`hidden_games`).
     hidden_unlocked_until: Mutex<Option<Instant>>,
@@ -429,18 +438,30 @@ fn fallback_name(source: Source, game_id: &str) -> String {
 /// downloads them all.
 const ICON_FETCHES: usize = 8;
 
-async fn shelf_items(state: &AppState, achievements: Vec<Achievement>) -> Vec<ShelfItem> {
+/// The shelf items for `achievements`. With `hd`, the shelf's window, small icons are enlarged
+/// (`icons::hd_icon_data_url`), as they are for trophies. One not enlarged yet is shown as it is
+/// while it is enlarged in the background; the shelf is refreshed once they are all done.
+async fn shelf_items(state: &AppState, achievements: Vec<Achievement>, hd: Option<&AppHandle>) -> Vec<ShelfItem> {
     use futures_util::stream::{self, StreamExt};
     stream::iter(achievements)
         .map(|achievement| async move {
-            let icon_url = icons::icon_data_url(
-                &state.client,
-                &state.cache_dir,
-                achievement.source,
-                &achievement.game_id,
-                &achievement.icon,
-            )
-            .await;
+            let (client, cache_dir) = (&state.client, &state.cache_dir);
+            let (source, game_id, icon) = (achievement.source, &achievement.game_id, &achievement.icon);
+            let ready = match hd {
+                Some(_) => icons::ready_hd_icon(cache_dir, source, game_id, icon).await,
+                None => None,
+            };
+            let icon_url = match (ready, hd) {
+                (Some(url), _) => Some(url),
+                (None, Some(app)) => {
+                    let app = app.clone();
+                    icons::enlarge_in_background(client, cache_dir, source, game_id, icon, move || {
+                        let _ = app.emit_to("main", watch::UPDATED_EVENT, ());
+                    });
+                    icons::icon_data_url(client, cache_dir, source, game_id, icon).await
+                }
+                (None, None) => icons::icon_data_url(client, cache_dir, source, game_id, icon).await,
+            };
             let game_name = game_name(state, &achievement);
             ShelfItem { achievement, game_name, icon_url }
         })
@@ -474,8 +495,8 @@ async fn banners(
 }
 
 #[tauri::command]
-async fn get_shelf(state: State<'_, AppState>) -> Result<Shelf, String> {
-    let (rows, trophy_rows, per_row, recent_capacity, trophy_levels, trophy_full, hidden_games) = {
+async fn get_shelf(app: AppHandle, state: State<'_, AppState>) -> Result<Shelf, String> {
+    let (rows, trophy_rows, per_row, recent_capacity, trophy_levels, trophy_full, hidden_games, discord_status, discord_choice, slide_secs) = {
         let settings = state.settings.lock().unwrap();
         (
             settings.rows,
@@ -485,6 +506,9 @@ async fn get_shelf(state: State<'_, AppState>) -> Result<Shelf, String> {
             settings.shown_trophy_levels(),
             settings.full_trophy_levels(),
             settings.hidden_games.iter().cloned().collect::<HashSet<String>>(),
+            settings.discord,
+            settings.discord_choice.as_ref().map(|c| c.key.clone()),
+            settings.slide_secs,
         )
     };
 
@@ -499,13 +523,26 @@ async fn get_shelf(state: State<'_, AppState>) -> Result<Shelf, String> {
         .collect();
     let level_sizes: Vec<usize> = found.iter().map(Vec::len).collect();
     let mut trophies: Vec<Achievement> = found.into_iter().flatten().collect();
+    // The achievement the user chose for Discord is shown even from a hidden game, like a trophy.
+    let chosen_for_discord = discord_choice.and_then(|key| recent.iter().find(|a| key.matches(a)).cloned());
     // Games the user hid stay out of the recent levels, which they didn't choose; a trophy they
     // put on the shelf themselves is still shown.
     recent.retain(|a| !hidden_games.contains(&a.game_key()));
+    // Taken before the recent levels are cut, so the latest is shown even with no recent levels.
+    let mut discord_shown: Vec<Achievement> = match discord_status {
+        DiscordStatus::Off => None,
+        DiscordStatus::Latest => recent.first().cloned(),
+        DiscordStatus::Chosen => chosen_for_discord,
+        // The trophies' own rarity is filled below, with the rest of the shelf.
+        DiscordStatus::Slideshow => None,
+    }
+    .into_iter()
+    .collect();
     recent.truncate(recent_capacity);
 
     let shown: Vec<&Achievement> = recent.iter().chain(&trophies).collect();
-    resolve_names(&state, names, &shown).await;
+    let named: Vec<&Achievement> = shown.iter().copied().chain(&discord_shown).collect();
+    resolve_names(&state, names, &named).await;
     let banners = banners(&state, &covers, &shown).await;
     let shown_games: HashSet<String> = shown.iter().map(|a| a.game_key()).collect();
     playtimes.retain(|key, _| shown_games.contains(key));
@@ -514,7 +551,21 @@ async fn get_shelf(state: State<'_, AppState>) -> Result<Shelf, String> {
     let known_names = state.names.lock().unwrap().clone();
     state.rarity.fill_emulators(&state.client, &mut recent, &known_names, &trophy_lists).await;
     state.rarity.fill_emulators(&state.client, &mut trophies, &known_names, &trophy_lists).await;
-    let mut trophies = shelf_items(&state, trophies).await.into_iter();
+    state.rarity.fill(&state.client, &mut discord_shown).await;
+    state.rarity.fill_emulators(&state.client, &mut discord_shown, &known_names, &trophy_lists).await;
+    let discord_slides = if discord_status == DiscordStatus::Slideshow { &trophies } else { &discord_shown };
+    state.discord.set(
+        discord_slides
+            .iter()
+            .map(|a| {
+                // Emulator saves keep icons only on this PC, so theirs come from Exophase.
+                let icon = icons::icon_url(a.source, &a.game_id, &a.icon).or_else(|| state.rarity.emulator_icon(a));
+                discord::presence(a, &game_name(&state, a), icon)
+            })
+            .collect(),
+        Duration::from_secs(slide_secs),
+    );
+    let mut trophies = shelf_items(&state, trophies, state.hd_trophy_icons.load(Ordering::Relaxed).then_some(&app)).await.into_iter();
     let trophies = level_sizes.into_iter().map(|size| trophies.by_ref().take(size).collect()).collect();
     Ok(Shelf {
         rows,
@@ -522,7 +573,7 @@ async fn get_shelf(state: State<'_, AppState>) -> Result<Shelf, String> {
         per_row,
         trophies,
         trophy_full,
-        items: shelf_items(&state, recent).await,
+        items: shelf_items(&state, recent, None).await,
         banners,
         playtimes,
     })
@@ -585,14 +636,20 @@ async fn get_banner(
     Ok(icons::banner_data_url(&state.client, &state.cache_dir, source, &game_id, cover.as_deref()).await)
 }
 
+/// The icon as a `data:` URL. With `hd`, a small icon is enlarged, as trophies' are.
 #[tauri::command]
 async fn get_icon(
     state: State<'_, AppState>,
     source: Source,
     game_id: String,
     icon: String,
+    hd: Option<bool>,
 ) -> Result<Option<String>, String> {
-    Ok(icons::icon_data_url(&state.client, &state.cache_dir, source, &game_id, &icon).await)
+    Ok(if hd.unwrap_or(false) {
+        icons::hd_icon_data_url(&state.client, &state.cache_dir, source, &game_id, &icon).await
+    } else {
+        icons::icon_data_url(&state.client, &state.cache_dir, source, &game_id, &icon).await
+    })
 }
 
 /// Adds or removes a trophy and returns every trophy level. A trophy is added to the first
@@ -792,6 +849,18 @@ fn undo_clear_trophies(app: AppHandle, state: State<'_, AppState>) -> Result<Vec
 #[tauri::command]
 async fn open_trophy_picker(app: AppHandle) -> Result<(), String> {
     open_picker(&app).map_err(|e| e.to_string())
+}
+
+/// Opens the picker to choose the achievement shown on Discord, from the settings window: a
+/// click on an achievement then chooses it rather than putting it on the shelf. An open picker
+/// is told to (`DISCORD_PICK_EVENT`); a new one is told by its address. Async for the same
+/// reason as `open_trophy_picker`.
+#[tauri::command]
+async fn open_discord_picker(app: AppHandle) -> Result<(), String> {
+    if app.get_webview_window(PICKER_LABEL).is_some() {
+        app.emit_to(PICKER_LABEL, DISCORD_PICK_EVENT, ()).map_err(|e| e.to_string())?;
+    }
+    open_picker_at(&app, "picker.html?for=discord").map_err(|e| e.to_string())
 }
 
 /// Opens settings from another window, such as the picker's empty list pointing to accounts.
@@ -1029,7 +1098,7 @@ async fn get_game_shelf_view(state: State<'_, AppState>, id: String) -> Result<G
     }
     let game_name = items.first().map(|a| game_name(&state, a)).unwrap_or_else(|| shelf.name.clone());
     let played: u32 = shelf.game_keys.iter().filter_map(|key| playtimes.get(key)).sum();
-    let mut items = shelf_items(&state, items).await.into_iter();
+    let mut items = shelf_items(&state, items, None).await.into_iter();
     let levels = level_sizes.into_iter().map(|size| items.by_ref().take(size).collect()).collect();
     Ok(GameShelfView { shelf, levels, banner, game_name, playtime: (played > 0).then_some(played) })
 }
@@ -1332,9 +1401,33 @@ fn shown_scale(monitor: &Monitor, settings: &Settings) -> f64 {
     scale.clamp(MIN_SCALE, max_scale(monitor, settings))
 }
 
-/// Zooms the page so the shelf is drawn at its shown scale on `monitor`.
+/// Width of a slab's icon in CSS pixels: `.slab-insert` in src/shelf.css less its padding.
+const ICON_CSS_SIZE: f64 = 52.0;
+/// How much a hovered slab grows: `HOVER_SCALE` in src/shelf.ts.
+const HOVER_SCALE: f64 = 1.2;
+/// Hovered icon width, in screen pixels, above which trophies get enlarged icons
+/// (`icons::hd_icon_data_url`). Below it a typical 64-pixel icon is stretched less than 1.5
+/// times, which barely shows, so the original is used.
+const HD_ICONS_ABOVE: f64 = 96.0;
+
+/// Whether a hovered icon on the shelf, drawn at its shown scale on `monitor`, is wider than
+/// [`HD_ICONS_ABOVE`] screen pixels.
+fn wants_hd_icons(monitor: &Monitor, settings: &Settings) -> bool {
+    let zoom = shown_scale(monitor, settings) * fit_zoom(monitor);
+    ICON_CSS_SIZE * HOVER_SCALE * zoom * monitor.scale_factor() > HD_ICONS_ABOVE
+}
+
+/// Zooms the page so the shelf is drawn at its shown scale on `monitor`. When that crosses
+/// [`HD_ICONS_ABOVE`], the shelf is refreshed to switch its trophies' icons.
 fn apply_zoom(window: &WebviewWindow, monitor: &Monitor, settings: &Settings) -> tauri::Result<()> {
-    window.set_zoom(shown_scale(monitor, settings) * fit_zoom(monitor))
+    window.set_zoom(shown_scale(monitor, settings) * fit_zoom(monitor))?;
+    if let Some(state) = window.try_state::<AppState>() {
+        let hd = wants_hd_icons(monitor, settings);
+        if state.hd_trophy_icons.swap(hd, Ordering::Relaxed) != hd {
+            let _ = window.emit_to("main", watch::UPDATED_EVENT, ());
+        }
+    }
+    Ok(())
 }
 
 /// Zooms the shelf for its scale on the chosen display, after moving the window there.
@@ -1444,7 +1537,12 @@ fn open_window(app: &AppHandle, label: &str, page: &str, title: &str, size: (f64
 }
 
 fn open_picker(app: &AppHandle) -> tauri::Result<()> {
-    open_window(app, PICKER_LABEL, "picker.html", "Choose trophies", (860.0, 640.0), (520.0, 360.0))
+    open_picker_at(app, "picker.html")
+}
+
+/// Opens the picker at `page`, which may carry a query; an open picker is only brought forward.
+fn open_picker_at(app: &AppHandle, page: &str) -> tauri::Result<()> {
+    open_window(app, PICKER_LABEL, page, "Choose trophies", (860.0, 640.0), (520.0, 360.0))
 }
 
 fn open_exporter(app: &AppHandle) -> tauri::Result<()> {
@@ -1513,6 +1611,11 @@ struct SettingsView {
     scale_is_default: bool,
     on_top: bool,
     autostart: bool,
+    discord: DiscordStatus,
+    discord_choice: Option<DiscordChoice>,
+    slide_secs: u64,
+    min_slide_secs: u64,
+    max_slide_secs: u64,
     theme: Theme,
     ui_scale: f64,
     min_ui_scale: f64,
@@ -1573,6 +1676,11 @@ fn settings_view(app: &AppHandle) -> SettingsView {
         scale_is_default: settings.scale.is_none(),
         on_top: settings.on_top,
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
+        discord: settings.discord,
+        discord_choice: settings.discord_choice.clone(),
+        slide_secs: settings.slide_secs,
+        min_slide_secs: MIN_SLIDE_SECS,
+        max_slide_secs: MAX_SLIDE_SECS,
         theme: settings.theme,
         ui_scale: settings.ui_scale,
         min_ui_scale: MIN_UI_SCALE,
@@ -1794,6 +1902,41 @@ fn reset_shelf_scale(app: AppHandle) -> SettingsView {
 fn set_keep_on_top(app: AppHandle, value: bool) -> SettingsView {
     set_on_top(&app, value);
     settings_view(&app)
+}
+
+/// Changes what the user's Discord status shows. A chosen achievement can be picked before one
+/// is chosen, which the trophy picker does (`set_discord_choice`): the status stays empty until then.
+#[tauri::command]
+fn set_discord_status(app: AppHandle, state: State<'_, AppState>, status: DiscordStatus) -> SettingsView {
+    update_discord(&app, &state, |settings| settings.discord = status);
+    settings_view(&app)
+}
+
+/// Changes how long each trophy stays in a Discord slideshow.
+#[tauri::command]
+fn set_discord_slide_secs(app: AppHandle, state: State<'_, AppState>, secs: u64) -> SettingsView {
+    update_discord(&app, &state, |settings| settings.set_slide_secs(secs));
+    settings_view(&app)
+}
+
+/// Shows `choice` on Discord from now on.
+#[tauri::command]
+fn set_discord_choice(app: AppHandle, state: State<'_, AppState>, choice: DiscordChoice) {
+    update_discord(&app, &state, |settings| {
+        settings.discord_choice = Some(choice);
+        settings.discord = DiscordStatus::Chosen;
+    });
+}
+
+fn update_discord(app: &AppHandle, state: &AppState, change: impl FnOnce(&mut Settings)) {
+    {
+        let mut settings = state.settings.lock().unwrap();
+        change(&mut settings);
+        settings.save(&state.settings_path);
+    }
+    // The shelf reloads, and sets or clears the status as it does (`get_shelf`).
+    let _ = app.emit(watch::UPDATED_EVENT, ());
+    settings_changed(app);
 }
 
 #[tauri::command]
@@ -2573,6 +2716,7 @@ pub fn run() {
             let psn = psn::spawn(app.handle().clone(), client.clone(), data_dir.clone(), move || {
                 let _ = handle.emit(watch::UPDATED_EVENT, ());
             });
+            let discord = discord::DiscordPresence::spawn();
             let handle = app.handle().clone();
             emulators::spawn(data_dir.clone(), move || {
                 let _ = handle.emit(watch::UPDATED_EVENT, ());
@@ -2600,6 +2744,8 @@ pub fn run() {
                 epic,
                 psn,
                 rockstar,
+                discord,
+                hd_trophy_icons: AtomicBool::new(false),
                 release_notes: Mutex::new(notes),
                 available_update: Mutex::default(),
                 updating: AtomicBool::new(false),
@@ -2647,6 +2793,7 @@ pub fn run() {
             show_hidden_game,
             lock_hidden_games,
             open_trophy_picker,
+            open_discord_picker,
             remove_trophy,
             shelf_action,
             open_settings_window,
@@ -2673,6 +2820,9 @@ pub fn run() {
             set_shelf_scale,
             reset_shelf_scale,
             set_keep_on_top,
+            set_discord_status,
+            set_discord_choice,
+            set_discord_slide_secs,
             set_app_theme,
             set_app_ui_scale,
             step_app_ui_scale,

@@ -983,15 +983,36 @@ interface Rendered {
 
 let rendered = new Map<string, Rendered>();
 
-const sameItem = (a: ShelfItem, b: ShelfItem) =>
+const sameItem = (a: ShelfItem, b: ShelfItem) => sameExceptIcon(a, b) && a.iconUrl === b.iconUrl;
+
+const sameExceptIcon = (a: ShelfItem, b: ShelfItem) =>
   a.title === b.title &&
   a.apiName === b.apiName &&
   a.description === b.description &&
   a.rarity === b.rarity &&
   a.platinum === b.platinum &&
   a.unlockedAt === b.unlockedAt &&
-  a.gameName === b.gameName &&
-  a.iconUrl === b.iconUrl;
+  a.gameName === b.gameName;
+
+/**
+ * Shows `url` in the slot's icon once it is decoded, so the old icon stays up until then: a
+ * trophy's enlarged icon replaces the original it was shown with while being enlarged. False
+ * if the slot has no icon image to swap.
+ */
+function swapIcon(slot: HTMLElement, url: string | null): boolean {
+  const img = slot.querySelector<HTMLImageElement>(".slab-insert img");
+  if (!img || !url) return false;
+  const next = new Image();
+  next.src = url;
+  next
+    .decode()
+    // A later refresh may have swapped it again meanwhile.
+    .then(() => {
+      if (itemOf.get(slot)?.iconUrl === url) img.src = url;
+    })
+    .catch(() => {});
+  return true;
+}
 
 /** The slot for `item` under `key`: last refresh's if the item is unchanged, else a new one. */
 function slotFor(
@@ -1002,7 +1023,11 @@ function slotFor(
 ): HTMLElement {
   const previous = rendered.get(key);
   let slot: HTMLElement;
-  if (previous && sameItem(previous.item, item)) {
+  const reuse =
+    previous &&
+    (sameItem(previous.item, item) ||
+      (sameExceptIcon(previous.item, item) && swapIcon(previous.slot, item.iconUrl)));
+  if (previous && reuse) {
     slot = previous.slot;
     itemOf.set(slot, item);
     if (trophyOf.has(slot)) trophyOf.set(slot, item);

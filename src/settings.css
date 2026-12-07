@@ -72,6 +72,26 @@ h1 {
   display: none;
 }
 
+/* A setting whose control is too wide to sit beside its text: the text, then the control
+   across the row, then any note below it. */
+.setting-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.setting-stack .setting-text {
+  margin-right: 0;
+}
+
+/* Buttons sharing the row's width equally. */
+.seg-fill button {
+  flex: 1 1 0;
+  justify-content: center;
+  min-width: 0;
+  padding: 0 8px;
+}
+
 
 /* A sign-in form: its explanation above, then the fields. */
 .account-form {
@@ -171,4 +191,98 @@ h1 {
   height: 6px;
   border-radius: 50%;
   background: #3fd06c;
+}
+
+/* An info button beside a setting's name. Its longer explanation shows in a tooltip across
+   the row, under the name, while the button is hovered or focused; Escape hides it again. */
+.setting {
+  position: relative;
+}
+
+.info {
+  display: inline-block;
+  margin-left: 6px;
+  vertical-align: -3px;
+}
+
+.info-btn {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: help;
+}
+
+.info-btn svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.info-btn:hover,
+.info-btn:focus-visible {
+  color: var(--text);
+}
+
+.info-tip {
+  display: none;
+  position: absolute;
+  z-index: 10;
+  /* No top: it stays at its place in the flow, just under the setting's name, so it opens
+     beside the button even when the row's control is stacked below. */
+  margin-top: 6px;
+  left: 14px;
+  right: 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel-hover);
+  box-shadow: var(--sleeve-shadow);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+.info:hover .info-tip,
+.info:focus-within .info-tip {
+  display: block;
+}
+
+.info.info-dismissed .info-tip {
+  display: none;
+}
+
+/* The chosen achievement's icon, in a dark insert as on the shelf, or the drawn cup. */
+.choice-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 1px;
+  border-radius: 2px;
+  background: #0d1014;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.8);
+  color: #8b929b;
+}
+
+.choice-icon img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.choice-icon svg {
+  width: 55%;
+  height: 55%;
 }

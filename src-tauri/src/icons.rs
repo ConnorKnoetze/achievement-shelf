@@ -1,7 +1,7 @@
 //! Achievement icons and game banners: downloaded once from the launcher's CDN, then served
 //! from the disk cache.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -10,7 +10,7 @@ use base64::Engine;
 
 use crate::achievement::Source;
 use crate::ubisoft::{self, UbisoftPaths};
-use crate::{ea, emulators, epic, psn, retro, rockstar, steam, xbox};
+use crate::{ea, emulators, epic, psn, retro, rockstar, steam, upscale, xbox};
 
 /// Steam serves achievement icons from these hosts. Newer icons exist only on the first.
 const STEAM_CDNS: [&str; 2] = [
@@ -40,6 +40,10 @@ const GOG_BANNER_FORMATS: [&str; 2] = ["_ggvgm_2x.jpg", "_product_tile_extended_
 /// resize it. It's cut to a centred square this many pixels wide before caching, enough for the
 /// largest shelf on a high-DPI screen.
 const XBOX_ICON_SIZE: u32 = 256;
+
+/// Trophies and the achievement chosen for Discord are shown with icons enlarged to this many
+/// pixels wide (`hd_icon_data_url`). Steam's recommended icon size; many are only 64.
+const HD_ICON_SIZE: u32 = 256;
 
 /// How long an image that could not be found is left before it is looked for again.
 const MISS_RETRY: Duration = Duration::from_secs(10 * 60);
@@ -124,6 +128,18 @@ fn locate(cache_dir: &Path, source: Source, game_id: &str, icon: &str) -> Option
     }
 }
 
+/// The achievement icon's public URL, for apps that load it themselves (Discord). `None` for
+/// Ubisoft and the emulators, whose icons are only on this PC.
+pub fn icon_url(source: Source, game_id: &str, icon: &str) -> Option<String> {
+    // The cache path is unused; `locate` only builds it.
+    let (_, urls) = locate(Path::new(""), source, game_id, icon)?;
+    match source {
+        // The stored URL, which `locate` lists after the larger size it prefers.
+        Source::Gog => urls.last().cloned(),
+        _ => urls.into_iter().next(),
+    }
+}
+
 /// Where an image is cached when its URL doesn't name a usable file (Xbox puts it in a query
 /// string; Epic's names aren't known to be unique): under `dir/source`, named by a hash of the
 /// URL. The URL must already be checked against the source's hosts.
@@ -133,47 +149,77 @@ fn hashed_image(dir: &Path, source: &str, url: &str) -> (PathBuf, Vec<String>) {
     (dir.join(source).join(format!("{hash}.png")), vec![url.to_string()])
 }
 
-/// A Ubisoft icon, taken out of the game's local achievement archive once and then cached.
-async fn ubisoft_icon(cache_dir: &Path, game_id: &str, icon: &str) -> Option<String> {
+/// Where a Ubisoft icon is cached, or `None` if the values are unsafe.
+fn ubisoft_icon_path(cache_dir: &Path, game_id: &str, icon: &str) -> Option<(u64, PathBuf)> {
     let product: u64 = game_id.parse().ok()?;
     if !is_safe_file_name(icon) {
         return None;
     }
-    let path = cache_dir.join("icons").join("ubisoft").join(product.to_string()).join(icon);
-    if let Some(url) = remembered(&path) {
-        return url;
+    Some((product, cache_dir.join("icons").join("ubisoft").join(product.to_string()).join(icon)))
+}
+
+/// A Ubisoft icon, taken out of the game's local achievement archive once and then cached.
+async fn ubisoft_icon(cache_dir: &Path, game_id: &str, icon: &str) -> Option<Vec<u8>> {
+    let (product, path) = ubisoft_icon_path(cache_dir, game_id, icon)?;
+    if let Some(bytes) = tokio_read(&path).await {
+        return Some(bytes);
     }
-    let bytes = match tokio_read(&path).await {
-        Some(bytes) => Some(bytes),
-        None => {
-            let entry = icon.to_string();
-            let bytes = tauri::async_runtime::spawn_blocking(move || UbisoftPaths::locate().ok()?.icon(product, &entry))
-                .await
-                .ok()
-                .flatten();
-            if let Some(bytes) = &bytes {
-                store(&path, bytes, &format!("icon {icon} for ubisoft game {game_id}"));
-            }
-            bytes
-        }
-    };
-    let url = bytes.map(|bytes| data_url(&bytes));
-    remember(path, &url);
-    url
+    let entry = icon.to_string();
+    let bytes = tauri::async_runtime::spawn_blocking(move || UbisoftPaths::locate().ok()?.icon(product, &entry))
+        .await
+        .ok()
+        .flatten()?;
+    store(&path, &bytes, &format!("icon {icon} for ubisoft game {game_id}"));
+    Some(bytes)
+}
+
+/// The key an emulator image is remembered by; it isn't a file, as these aren't cached.
+fn emulator_key(source: Source, game_id: &str, name: &str) -> PathBuf {
+    PathBuf::from("emulators").join(source.to_string()).join(game_id).join(name)
 }
 
 /// An image an emulator saved (a trophy icon or game art), read from its saves. They are on this
 /// PC already, so they aren't copied to the cache.
+async fn emulator_bytes(source: Source, game_id: &str, name: &str) -> Option<Vec<u8>> {
+    let (id, entry) = (game_id.to_string(), name.to_string());
+    tauri::async_runtime::spawn_blocking(move || emulators::image(source, &id, &entry)).await.ok().flatten()
+}
+
+/// [`emulator_bytes`] as a `data:` URL, remembered for the session.
 async fn emulator_image(source: Source, game_id: &str, name: &str) -> Option<String> {
-    let key = PathBuf::from("emulators").join(source.to_string()).join(game_id).join(name);
+    let key = emulator_key(source, game_id, name);
     if let Some(url) = remembered(&key) {
         return url;
     }
-    let (id, entry) = (game_id.to_string(), name.to_string());
-    let bytes = tauri::async_runtime::spawn_blocking(move || emulators::image(source, &id, &entry)).await.ok().flatten();
-    let url = bytes.map(|bytes| data_url(&bytes));
+    let url = emulator_bytes(source, game_id, name).await.map(|bytes| data_url(&bytes));
     remember(key, &url);
     url
+}
+
+/// The key the icon's `data:` URL is remembered by, or `None` if the values are unsafe.
+fn icon_key(cache_dir: &Path, source: Source, game_id: &str, icon: &str) -> Option<PathBuf> {
+    if source == Source::Ubisoft {
+        return ubisoft_icon_path(cache_dir, game_id, icon).map(|(_, path)| path);
+    }
+    if emulators::Emulator::from_source(source).is_some() {
+        return Some(emulator_key(source, game_id, icon));
+    }
+    locate(cache_dir, source, game_id, icon).map(|(path, _)| path)
+}
+
+/// The icon's bytes, from the cache, the game's files or the launcher's CDN; `None` if it can't
+/// be found or the values are unsafe.
+async fn icon_bytes(client: &reqwest::Client, cache_dir: &Path, source: Source, game_id: &str, icon: &str) -> Option<Vec<u8>> {
+    if source == Source::Ubisoft {
+        return ubisoft_icon(cache_dir, game_id, icon).await;
+    }
+    if emulators::Emulator::from_source(source).is_some() {
+        return emulator_bytes(source, game_id, icon).await;
+    }
+    let (path, urls) = locate(cache_dir, source, game_id, icon)?;
+    // Epic and PlayStation icons are square already; this only caps their size.
+    let square = matches!(source, Source::Xbox | Source::Epic | Source::Psn).then_some(XBOX_ICON_SIZE);
+    cached_bytes(client, &path, &urls, square, &format!("icon {icon} for {source} game {game_id}")).await
 }
 
 /// Returns the icon as a `data:` URL, or `None` if it is not cached and cannot be downloaded.
@@ -184,19 +230,112 @@ pub async fn icon_data_url(
     game_id: &str,
     icon: &str,
 ) -> Option<String> {
-    if source == Source::Ubisoft {
-        return ubisoft_icon(cache_dir, game_id, icon).await;
+    let key = icon_key(cache_dir, source, game_id, icon)?;
+    if let Some(url) = remembered(&key) {
+        return url;
     }
-    if emulators::Emulator::from_source(source).is_some() {
-        return emulator_image(source, game_id, icon).await;
-    }
-    let (path, urls) = locate(cache_dir, source, game_id, icon)?;
+    let url = icon_bytes(client, cache_dir, source, game_id, icon).await.map(|bytes| data_url(&bytes));
+    remember(key, &url);
+    url
+}
+
+/// Where an enlarged icon is kept, or `None` if the values are unsafe.
+fn hd_icon_path(cache_dir: &Path, source: Source, game_id: &str, icon: &str) -> Option<PathBuf> {
+    // Checked first, so nothing is looked up for unsafe values.
+    icon_key(cache_dir, source, game_id, icon)?;
+    // Named by a hash: emulator icon names aren't checked as file names.
+    Some(hashed_image(&cache_dir.join("icons_hd"), &source.to_string(), &format!("{game_id}\n{icon}")).0)
+}
+
+/// [`hd_icon_data_url`] if it is ready without enlarging anything: enlarged before, or found
+/// this session not to need it. `None` if it still has to be worked out.
+pub async fn ready_hd_icon(cache_dir: &Path, source: Source, game_id: &str, icon: &str) -> Option<String> {
+    let path = hd_icon_path(cache_dir, source, game_id, icon)?;
     if let Some(url) = remembered(&path) {
         return url;
     }
-    // Epic and PlayStation icons are square already; this only caps their size.
-    let square = matches!(source, Source::Xbox | Source::Epic | Source::Psn).then_some(XBOX_ICON_SIZE);
-    let url = cached_data_url(client, &path, &urls, square, &format!("icon {icon} for {source} game {game_id}")).await;
+    let url = Some(data_url(&tokio_read(&path).await?));
+    remember(path, &url);
+    url
+}
+
+/// Icons being enlarged in the background, and whether any was enlarged since the last `done`.
+struct Enlarging {
+    paths: HashSet<PathBuf>,
+    any_enlarged: bool,
+}
+
+static ENLARGING: LazyLock<Mutex<Enlarging>> =
+    LazyLock::new(|| Mutex::new(Enlarging { paths: HashSet::new(), any_enlarged: false }));
+
+/// Works out [`hd_icon_data_url`] in the background, unless it is already under way, so the
+/// original can be shown meanwhile. Calls `done` once every icon in the batch is finished, if
+/// any was enlarged: one refresh for all of them rather than one each.
+pub fn enlarge_in_background(
+    client: &reqwest::Client,
+    cache_dir: &Path,
+    source: Source,
+    game_id: &str,
+    icon: &str,
+    done: impl FnOnce() + Send + 'static,
+) {
+    let Some(path) = hd_icon_path(cache_dir, source, game_id, icon) else { return };
+    if !ENLARGING.lock().unwrap().paths.insert(path.clone()) {
+        return;
+    }
+    let (client, cache_dir, game_id, icon) = (client.clone(), cache_dir.to_path_buf(), game_id.to_string(), icon.to_string());
+    tauri::async_runtime::spawn(async move {
+        hd_icon_data_url(&client, &cache_dir, source, &game_id, &icon).await;
+        // Only an icon that was enlarged is written; one shown as it is changes nothing.
+        let enlarged = path.exists();
+        let finished = {
+            let mut enlarging = ENLARGING.lock().unwrap();
+            enlarging.paths.remove(&path);
+            enlarging.any_enlarged |= enlarged;
+            enlarging.paths.is_empty() && std::mem::take(&mut enlarging.any_enlarged)
+        };
+        if finished {
+            done();
+        }
+    });
+}
+
+/// [`icon_data_url`], with an icon smaller than [`HD_ICON_SIZE`] enlarged to it once (see
+/// [`upscale_icon`]) and kept under `icons_hd`, apart from the originals. Only for icons shown
+/// large and chosen by the user: trophies and the achievement chosen for Discord.
+pub async fn hd_icon_data_url(
+    client: &reqwest::Client,
+    cache_dir: &Path,
+    source: Source,
+    game_id: &str,
+    icon: &str,
+) -> Option<String> {
+    let path = hd_icon_path(cache_dir, source, game_id, icon)?;
+    if let Some(url) = remembered(&path) {
+        return url;
+    }
+    let bytes = match tokio_read(&path).await {
+        Some(bytes) => Some(bytes),
+        None => match icon_bytes(client, cache_dir, source, game_id, icon).await {
+            Some(original) => {
+                let started = Instant::now();
+                let upscaled = tauri::async_runtime::spawn_blocking(move || match upscale_icon(&original, HD_ICON_SIZE) {
+                    Some(upscaled) => (upscaled.png, Some(upscaled.how)),
+                    // Large enough already, or a format that can't be decoded: shown as it is.
+                    None => (original, None),
+                })
+                .await
+                .ok();
+                if let Some((bytes, Some(how))) = &upscaled {
+                    eprintln!("achievement-shelf: enlarged icon {icon} for {source} game {game_id} {how} in {:?}", started.elapsed());
+                    store(&path, bytes, &format!("enlarged icon {icon} for {source} game {game_id}"));
+                }
+                upscaled.map(|(bytes, _)| bytes)
+            }
+            None => None,
+        },
+    };
+    let url = bytes.map(|bytes| data_url(&bytes));
     remember(path, &url);
     url
 }
@@ -325,25 +464,27 @@ fn is_steam_header_url(app_id: u32, url: &str) -> bool {
 }
 
 /// Reads `path` from the disk cache, or downloads it from the first of `urls` that works and
-/// caches it, and returns it as a `data:` URL. With `square`, a download is first cut to a
-/// centred square that many pixels wide. `what` names the image in log messages.
-async fn cached_data_url(client: &reqwest::Client, path: &Path, urls: &[String], square: Option<u32>, what: &str) -> Option<String> {
-    let bytes = match tokio_read(path).await {
-        Some(bytes) => bytes,
-        None => {
-            let Some(bytes) = download(client, urls).await else {
-                eprintln!("achievement-shelf: {what} not found");
-                return None;
-            };
-            let bytes = match square {
-                Some(size) => tauri::async_runtime::spawn_blocking(move || square_thumbnail(&bytes, size).unwrap_or(bytes)).await.ok()?,
-                None => bytes,
-            };
-            store(path, &bytes, what);
-            bytes
-        }
+/// caches it. With `square`, a download is first cut to a centred square that many pixels wide.
+/// `what` names the image in log messages.
+async fn cached_bytes(client: &reqwest::Client, path: &Path, urls: &[String], square: Option<u32>, what: &str) -> Option<Vec<u8>> {
+    if let Some(bytes) = tokio_read(path).await {
+        return Some(bytes);
+    }
+    let Some(bytes) = download(client, urls).await else {
+        eprintln!("achievement-shelf: {what} not found");
+        return None;
     };
-    Some(data_url(&bytes))
+    let bytes = match square {
+        Some(size) => tauri::async_runtime::spawn_blocking(move || square_thumbnail(&bytes, size).unwrap_or(bytes)).await.ok()?,
+        None => bytes,
+    };
+    store(path, &bytes, what);
+    Some(bytes)
+}
+
+/// [`cached_bytes`] as a `data:` URL.
+async fn cached_data_url(client: &reqwest::Client, path: &Path, urls: &[String], square: Option<u32>, what: &str) -> Option<String> {
+    cached_bytes(client, path, urls, square, what).await.map(|bytes| data_url(&bytes))
 }
 
 /// The centre square of an image, scaled to `size` pixels wide, as a PNG. `None` if it can't
@@ -360,6 +501,56 @@ fn square_thumbnail(bytes: &[u8], size: u32) -> Option<Vec<u8>> {
     let mut png = std::io::Cursor::new(Vec::new());
     square.write_to(&mut png, image::ImageFormat::Png).ok()?;
     Some(png.into_inner())
+}
+
+/// An icon [`upscale_icon`] enlarged.
+struct Upscaled {
+    png: Vec<u8>,
+    /// How, for the log: the sizes and the method.
+    how: String,
+}
+
+/// An icon whose longer side is under `size` pixels, enlarged so that side is `size`, as a PNG.
+/// `None` if it is large enough already or can't be decoded. Icons of up to half the size go
+/// through the neural upscaler ([`upscale::enlarge`]), which draws sharp edges where a resize
+/// filter only blurs; the few closer to `size` need little enlarging, so Lanczos3 does.
+fn upscale_icon(bytes: &[u8], size: u32) -> Option<Upscaled> {
+    let image = image::load_from_memory(bytes).ok()?;
+    let (width, height) = (image.width(), image.height());
+    let longer = width.max(height);
+    if width == 0 || height == 0 || longer >= size {
+        return None;
+    }
+    let scale = |side: u32| ((u64::from(side) * u64::from(size) / u64::from(longer)) as u32).max(1);
+    let (target_width, target_height) = (scale(width), scale(height));
+    let lanczos = image::imageops::FilterType::Lanczos3;
+    let ai = longer <= size / 2;
+    let enlarged = if ai {
+        let rgb = upscale::enlarge(&image.to_rgb8());
+        let rgba = image.to_rgba8();
+        let enlarged = if rgba.pixels().all(|p| p[3] == u8::MAX) {
+            image::DynamicImage::ImageRgb8(rgb)
+        } else {
+            // The network only draws colour; transparency is enlarged with a filter.
+            let alpha = image::imageops::resize(&rgba, rgb.width(), rgb.height(), lanczos);
+            image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(rgb.width(), rgb.height(), |x, y| {
+                let [r, g, b] = rgb.get_pixel(x, y).0;
+                image::Rgba([r, g, b, alpha.get_pixel(x, y)[3]])
+            }))
+        };
+        if (enlarged.width(), enlarged.height()) == (target_width, target_height) {
+            enlarged
+        } else {
+            enlarged.resize_exact(target_width, target_height, lanczos)
+        }
+    } else {
+        image.resize_exact(target_width, target_height, lanczos)
+    };
+    let mut png = std::io::Cursor::new(Vec::new());
+    enlarged.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    let method = if ai { "AI upscaler" } else { "Lanczos3" };
+    let how = format!("from {width}x{height} to {target_width}x{target_height} with {method}");
+    Some(Upscaled { png: png.into_inner(), how })
 }
 
 /// Writes a downloaded image to the disk cache; failures are logged, not fatal.
@@ -517,6 +708,39 @@ async fn tokio_read(path: &Path) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let image = image::RgbaImage::from_fn(width, height, |x, y| image::Rgba([(x * 4) as u8, (y * 4) as u8, 128, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn enlarges_only_small_icons() {
+        let size = |bytes: Upscaled| {
+            let image = image::load_from_memory(&bytes.png).unwrap();
+            (image.width(), image.height())
+        };
+        assert_eq!(upscale_icon(&png(64, 64), 256).map(size), Some((256, 256)));
+        assert_eq!(upscale_icon(&png(64, 32), 256).map(size), Some((256, 128)));
+        assert_eq!(upscale_icon(&png(200, 200), 256).map(size), Some((256, 256)));
+        assert!(upscale_icon(&png(256, 256), 256).is_none());
+        assert!(upscale_icon(&png(300, 100), 256).is_none());
+        assert!(upscale_icon(b"not an image", 256).is_none());
+    }
+
+    #[test]
+    fn gives_public_icon_urls() {
+        assert_eq!(
+            icon_url(Source::Steam, "1061090", "abc.jpg").as_deref(),
+            Some(format!("{}/1061090/abc.jpg", STEAM_CDNS[0]).as_str())
+        );
+        let gog = "https://images.gog.com/abc_gac_60.jpg";
+        assert_eq!(icon_url(Source::Gog, "gog_1", gog).as_deref(), Some(gog));
+        assert!(icon_url(Source::Gog, "gog_1", "https://evil.example/abc.jpg").is_none());
+        assert!(icon_url(Source::Ubisoft, "1", "abc.png").is_none());
+    }
 
     #[test]
     fn refuses_unsafe_icon_locations() {

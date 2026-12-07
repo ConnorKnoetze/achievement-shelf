@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { dropPlace, findPlace, moveTo, type LevelGeometry, type Place } from "./levels";
 import { formatDuration, formatPlaytime } from "./playtime";
 import { gradeLabel, platinumLabel, rarityTier } from "./rarity";
@@ -68,6 +69,8 @@ interface ShelfLevels {
   perRow: number;
   minPerRow: number;
   maxPerRow: number;
+  /** The achievement chosen for the user's Discord status. */
+  discordChoice: { key: TrophyKey } | null;
 }
 
 interface TrophyKey {
@@ -178,6 +181,10 @@ const hiddenListEl = document.getElementById("hidden-list") as HTMLUListElement;
 const hiddenRevealEl = document.getElementById("hidden-reveal") as HTMLButtonElement;
 const miniEl = document.getElementById("mini-shelf") as HTMLElement;
 const pageEl = document.getElementById("page") as HTMLElement;
+const tileMenuEl = document.getElementById("tile-menu") as HTMLElement;
+const tileDiscordEl = document.getElementById("tile-discord") as HTMLButtonElement;
+const discordPickEl = document.getElementById("discord-pick") as HTMLDivElement;
+const discordPickCancelEl = document.getElementById("discord-pick-cancel") as HTMLButtonElement;
 const benchEl = document.getElementById("bench") as HTMLElement;
 const barEl = document.getElementById("bar") as HTMLElement;
 const shelfToggleEl = document.getElementById("shelf-toggle") as HTMLButtonElement;
@@ -811,6 +818,7 @@ function showLevels(levels: number, rowLength: number) {
 
 /** Shows all of the shelf's levels, in the rails and the drawing of the shelf beside them. */
 function showShelf(view: ShelfLevels) {
+  showDiscordChoice(view.discordChoice ? keyOf(view.discordChoice.key) : null);
   showLevels(view.trophyRows, view.perRow);
   mini.show(
     { trophyRows: view.trophyRows, rows: view.rows, perRow: view.perRow },
@@ -1352,6 +1360,8 @@ function renderTile(item: PickerItem, showGame: boolean): HTMLButtonElement {
   const meta = el("span", "tile-meta", formatDate(item.unlockedAt));
   if (showGame) meta.append(` · ${item.gameName}`);
   const grades = el("span", "tile-grades");
+  // Shown only on the achievement chosen for the user's Discord status.
+  grades.append(el("span", "tile-platform tile-discord", "On Discord"));
   // A game on several launchers lists every launcher's achievements together, so each says whose.
   if (item.group) grades.append(el("span", "tile-platform", copyLabel(item.source, item.gameId)));
   if (item.platinum) grades.append(platinumLabel("grade tile-grade"));
@@ -1368,9 +1378,92 @@ function renderTile(item: PickerItem, showGame: boolean): HTMLButtonElement {
   sticker.append(el("small", "", "On shelf"));
   sticker.setAttribute("aria-hidden", "true");
   tile.append(insert(item, true), text, sticker);
-  tile.addEventListener("click", () => void setTrophy(item, !chosen.has(keyOf(item))));
+  tile.classList.toggle("on-discord", keyOf(item) === discordKey);
+  tile.addEventListener("click", () =>
+    void (pickingForDiscord ? chooseForDiscord(item) : setTrophy(item, !chosen.has(keyOf(item)))),
+  );
+  tile.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    openTileMenu(item, tile, event);
+  });
   cards.set(keyOf(item), tile);
   return tile;
+}
+
+/* ---- Discord ---- */
+
+/** Key of the achievement chosen for the user's Discord status. */
+let discordKey: string | null = null;
+/** The achievement the tile menu was opened on. */
+let menuItem: PickerItem | null = null;
+
+function showDiscordChoice(key: string | null) {
+  discordKey = key;
+  for (const [k, card] of cards) card.classList.toggle("on-discord", k === key);
+}
+
+/** Opens the tile menu at the pointer, or under the tile when the keyboard opened it. */
+function openTileMenu(item: PickerItem, tile: HTMLElement, event: MouseEvent) {
+  menuItem = item;
+  const onDiscord = keyOf(item) === discordKey;
+  tileDiscordEl.textContent = onDiscord ? "Shown on Discord" : "Show on Discord";
+  tileDiscordEl.disabled = onDiscord;
+  tileMenuEl.showPopover();
+  const fromKeyboard = event.detail === 0 && event.clientX === 0 && event.clientY === 0;
+  const box = tile.getBoundingClientRect();
+  const x = fromKeyboard ? box.left + 12 : event.clientX;
+  const y = fromKeyboard ? box.bottom - 8 : event.clientY;
+  tileMenuEl.style.left = `${Math.min(x, window.innerWidth - tileMenuEl.offsetWidth - 8)}px`;
+  tileMenuEl.style.top = `${Math.min(y, window.innerHeight - tileMenuEl.offsetHeight - 8)}px`;
+  tileDiscordEl.focus();
+}
+
+tileDiscordEl.addEventListener("click", () => {
+  const item = menuItem;
+  tileMenuEl.hidePopover();
+  if (item) void chooseForDiscord(item);
+});
+
+/** Whether a click on an achievement chooses it for Discord, as when settings' Choose opened the picker. */
+let pickingForDiscord = false;
+
+function setDiscordPick(on: boolean) {
+  pickingForDiscord = on;
+  discordPickEl.hidden = !on;
+}
+
+discordPickCancelEl.addEventListener("click", () => setDiscordPick(false));
+listen("choose-for-discord", () => setDiscordPick(true));
+if (new URLSearchParams(location.search).get("for") === "discord") {
+  setDiscordPick(true);
+  // A reload is an ordinary picker again.
+  history.replaceState(null, "", location.pathname);
+}
+
+/**
+ * Shows `item` in the user's Discord status. Chosen from settings' Choose, the picker then
+ * closes, back to settings, which shows the new choice.
+ */
+async function chooseForDiscord(item: PickerItem) {
+  const fromSettings = pickingForDiscord;
+  try {
+    await invoke("set_discord_choice", {
+      choice: {
+        key: { source: item.source, gameId: item.gameId, apiName: item.apiName },
+        title: item.title || item.apiName,
+        gameName: item.gameName,
+        icon: item.icon,
+      },
+    });
+    if (fromSettings) {
+      await getCurrentWindow().close();
+      return;
+    }
+    showDiscordChoice(keyOf(item));
+    showStatus(`${item.title || item.apiName} is now shown on Discord.`);
+  } catch (err) {
+    showStatus(String(err));
+  }
 }
 
 function tileGrid(list: PickerItem[], showGame: boolean): HTMLElement {
@@ -1775,10 +1868,11 @@ new ResizeObserver(() => {
 new ResizeObserver(measureStuck).observe(benchEl);
 new ResizeObserver(measureStuck).observe(pageEl);
 measureStuck();
-// Escape puts the tray away, or else steps back out of a game, unless it is cancelling a drag
-// or clearing the search.
+// Escape stops choosing for Discord, or puts the tray away, or else steps back out of a game,
+// unless it is cancelling a drag or clearing the search.
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || railDrag || filterPanelEl.matches(":popover-open")) return;
+  if (event.key !== "Escape" || railDrag || filterPanelEl.matches(":popover-open") || tileMenuEl.matches(":popover-open")) return;
+  if (pickingForDiscord) return setDiscordPick(false);
   if (pageEl.classList.contains("tray-out")) return setTray(false);
   if (!openGame) return;
   if (event.target === searchEl && searchEl.value) return;
