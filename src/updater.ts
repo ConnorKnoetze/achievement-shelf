@@ -64,3 +64,7 @@ function show(status: UpdateStatus) {
 }
 
 listen<UpdateStatus>("update-status", (event) => show(event.payload));
+
+// Installing an update found while the shelf ran: there is no check to show.
+const found = new URLSearchParams(location.search).get("version");
+if (found) show({ state: "downloading", version: found, downloaded: 0, total: null });

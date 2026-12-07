@@ -1063,6 +1063,7 @@ function syncRows(rows: RowSpec[]) {
     return row;
   });
   setChildren(shelvesEl, next);
+  placeUpdatePlate();
   if (reducedMotion() || before.size === 0) return;
   for (const row of next) {
     row.getAnimations().forEach((a) => a.cancel());
@@ -1100,6 +1101,31 @@ function reportHitRect() {
   invoke("set_hit_rect", { rect: { x: r.left * px, y: r.top * px, width: r.width * px, height: r.height * px } }).catch(
     console.error,
   );
+}
+
+/** Installs an update found while the shelf runs. Screwed to the top rail's right end once one is offered. */
+const updatePlate = (() => {
+  const button = el("button", "update-plate", "Update");
+  button.type = "button";
+  button.addEventListener("click", () => invoke("install_update").catch(console.error));
+  return button;
+})();
+let updateVersion: string | null = null;
+
+/** Keeps the update plate on the top rail, which a re-render may have replaced. */
+function placeUpdatePlate() {
+  if (!updateVersion) return;
+  const rail = shelvesEl.firstElementChild?.querySelector(".rail");
+  if (rail && updatePlate.parentElement !== rail) rail.append(updatePlate);
+}
+
+function offerUpdate(version: string) {
+  updateVersion = version;
+  const label = `Install v${version} and restart the shelf`;
+  updatePlate.setAttribute("aria-label", label);
+  updatePlate.dataset.label = label;
+  placeUpdatePlate();
+  requestAnimationFrame(reportHitRect);
 }
 
 /** Stands in an empty trophy shelf, slab-sized, and opens the picker. Made once so a refresh keeps it. */
@@ -1220,4 +1246,8 @@ listen<{ rows: number; trophyRows: number; perRow: number }>("shelf-layout", ({ 
 
 window.addEventListener("resize", () => requestAnimationFrame(reportHitRect));
 listen("achievements-updated", () => void refresh());
+listen<{ version: string }>("update-available", ({ payload }) => offerUpdate(payload.version));
 void refresh();
+invoke<string | null>("get_available_update")
+  .then((version) => version && offerUpdate(version))
+  .catch(console.error);

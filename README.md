@@ -16,7 +16,7 @@ For the PC launchers it reads the achievement data they already store on your PC
 - **Export shelves:** make a set of shelves to export, choosing each one's size (Steam showcases, square, wide, banner or your own), which levels go in, the layout, background, title and mark. Post the set to Steam, save it as PNGs, or copy one to paste anywhere. An animated GIF backdrop stays animated when saved or posted.
 - **Game shelves:** pick achievements from one game and arrange them on their own rails, in front of the game's store art or a picture of your own. They're saved, so you can export them again whenever you like.
 - **Stays out of the way:** clicks outside the shelf go straight through to your desktop. It can sit behind your windows or stay on top.
-- **Updates itself** when a new version is released.
+- **Updates itself** when a new version is released, then shows what's new.
 
 ## Install
 
@@ -72,4 +72,4 @@ Day-to-day work goes on the `dev` branch, which doesn't build anything. To ship,
 
 Every push to `main` runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds signed installers and publishes them as a GitHub Release. The version is `<major>.<minor>.<run number>`, where major and minor come from `src-tauri/tauri.conf.json`. The release description is the `## Release notes` section of the merged PR's description (see [AGENTS.md](AGENTS.md)).
 
-Installed copies check `releases/latest/download/latest.json` when they start and install newer versions automatically. Update packages are signed with a key stored in the `TAURI_SIGNING_PRIVATE_KEY` repository secret. If that key is lost, installed copies can't update again.
+Installed copies check `releases/latest/download/latest.json` when they start and install newer versions automatically. After an update, the new version shows the release's `## Release notes` section once, in a What's new window (dev builds can preview it from the tray menu). Update packages are signed with a key stored in the `TAURI_SIGNING_PRIVATE_KEY` repository secret. If that key is lost, installed copies can't update again.

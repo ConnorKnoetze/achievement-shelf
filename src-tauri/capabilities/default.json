@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the shelf, trophy picker, settings, update and exporter windows",
-  "windows": ["main", "picker", "settings", "updater", "exporter"],
-  "permissions": ["core:default"]
+  "description": "Permissions for the shelf, trophy picker, settings, update, exporter and release notes windows",
+  "windows": ["main", "picker", "settings", "updater", "exporter", "notes"],
+  "permissions": ["core:default", "core:window:allow-close"]
 }

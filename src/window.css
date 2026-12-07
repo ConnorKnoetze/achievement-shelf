@@ -230,6 +230,19 @@ h2 {
   cursor: default;
 }
 
+/* The window's main action, on a lilac divider card. */
+.btn-primary {
+  border-color: var(--divider);
+  background: var(--divider);
+  color: var(--on-divider);
+}
+
+.btn-primary:hover:not(:disabled) {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--ground);
+}
+
 .btn svg {
   width: 14px;
   height: 14px;
