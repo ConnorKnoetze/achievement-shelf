@@ -60,6 +60,10 @@
             <div id="active-filters" class="active-filters" aria-label="Filters on" hidden></div>
           </div>
         </div>
+        <div id="discord-pick" class="status" role="status" hidden>
+          <span>Click an achievement to show it on Discord.</span>
+          <button id="discord-pick-cancel" class="link" type="button">Cancel</button>
+        </div>
         <div id="status" class="status" role="status" hidden>
           <span id="status-text"></span>
           <button id="status-action" class="link" type="button" hidden></button>
@@ -94,6 +98,10 @@
         <ul id="hidden-list" class="hidden-list" hidden></ul>
         <button id="hidden-reveal" class="btn" type="button">Show hidden games</button>
       </section>
+    </div>
+
+    <div id="tile-menu" class="tile-menu" popover role="menu" aria-label="Achievement">
+      <button id="tile-discord" class="tile-menu-item" type="button" role="menuitem">Show on Discord</button>
     </div>
 
     <script type="module" src="/src/picker.ts"></script>

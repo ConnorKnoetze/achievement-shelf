@@ -75,8 +75,8 @@
         </div>
         <div class="setting">
           <label class="setting-text" for="ui-scale">
-            <span class="setting-label">UI size</span>
-            <span class="setting-hint">For these windows. In any of them, Ctrl&nbsp;+ and Ctrl&nbsp;&minus; change it and Ctrl&nbsp;0 resets it.</span>
+            <span class="setting-label">UI size<span class="info"><button class="info-btn" type="button" aria-label="About UI size" aria-describedby="ui-scale-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><span id="ui-scale-info" class="info-tip" role="tooltip">In any of these windows, Ctrl&nbsp;+ and Ctrl&nbsp;&minus; change it and Ctrl&nbsp;0 resets it.</span></span></span>
+            <span class="setting-hint">For these windows.</span>
           </label>
           <input id="ui-scale" type="range" step="0.05" />
           <output id="ui-scale-value" for="ui-scale" class="range-value figure"></output>
@@ -94,15 +94,15 @@
       <div class="group-body divider-rule">
         <div id="retro-signed-in" class="setting" hidden>
           <div class="setting-text">
-            <span class="setting-label">RetroAchievements</span>
-            <span class="setting-hint">Signed in as <span id="retro-user"></span>. New unlocks show up within seconds while an emulator runs.</span>
+            <span class="setting-label">RetroAchievements<span class="info"><button class="info-btn" type="button" aria-label="About RetroAchievements" aria-describedby="retro-signed-in-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><span id="retro-signed-in-info" class="info-tip" role="tooltip">New unlocks show up within seconds while an emulator runs.</span></span></span>
+            <span class="setting-hint">Signed in as <span id="retro-user"></span>.</span>
           </div>
           <button id="retro-disconnect" class="btn" type="button">Sign out</button>
         </div>
         <form id="retro-form" class="setting account-form" hidden>
           <div class="setting-text">
-            <span class="setting-label">RetroAchievements</span>
-            <span class="setting-hint">Optional. Your Web API key is in your RetroAchievements settings. It's kept in Windows Credential Manager.</span>
+            <span class="setting-label">RetroAchievements<span class="info"><button class="info-btn" type="button" aria-label="About RetroAchievements sign-in" aria-describedby="retro-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><span id="retro-info" class="info-tip" role="tooltip">Your Web API key is in your RetroAchievements settings. It's kept in Windows Credential Manager.</span></span></span>
+            <span class="setting-hint">Optional. Signs in with your Web API key.</span>
           </div>
           <div class="account-fields">
             <input id="retro-username" class="input" placeholder="Username" aria-label="RetroAchievements username" autocomplete="username" spellcheck="false" required />
@@ -113,66 +113,103 @@
         </form>
         <div id="xbox-signed-in" class="setting" hidden>
           <div class="setting-text">
-            <span class="setting-label">Xbox</span>
-            <span class="setting-hint">Signed in as <span id="xbox-user"></span>. New unlocks show up within a minute or two.</span>
+            <span class="setting-label">Xbox<span class="info"><button class="info-btn" type="button" aria-label="About Xbox" aria-describedby="xbox-signed-in-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><span id="xbox-signed-in-info" class="info-tip" role="tooltip">New unlocks show up within a minute or two.</span></span></span>
+            <span class="setting-hint">Signed in as <span id="xbox-user"></span>.</span>
           </div>
           <button id="xbox-disconnect" class="btn" type="button">Sign out</button>
         </div>
         <div id="xbox-signed-out" class="setting" hidden>
           <div class="setting-text">
-            <span class="setting-label">Xbox</span>
-            <span id="xbox-hint" class="setting-hint">Optional. You sign in with your Microsoft account in your browser. Achievement Shelf never sees your password.</span>
+            <span class="setting-label">Xbox<span class="info"><button class="info-btn" type="button" aria-label="About Xbox sign-in" aria-describedby="xbox-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><span id="xbox-info" class="info-tip" role="tooltip">You sign in with your Microsoft account in your browser. Achievement Shelf never sees your password.</span></span></span>
+            <span id="xbox-hint" class="setting-hint">Optional. Signs in with your Microsoft account.</span>
           </div>
           <button id="xbox-connect" class="btn" type="button">Sign in</button>
         </div>
         <div id="epic-signed-in" class="setting" hidden>
           <div class="setting-text">
-            <span class="setting-label">Epic Games</span>
-            <span class="setting-hint">Signed in as <span id="epic-user"></span>. Checks for new unlocks every half hour, or when you choose Refresh.</span>
+            <span class="setting-label">Epic Games<span class="info"><button class="info-btn" type="button" aria-label="About Epic Games" aria-describedby="epic-signed-in-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><span id="epic-signed-in-info" class="info-tip" role="tooltip">Checks for new unlocks every half hour, or when you choose Refresh.</span></span></span>
+            <span class="setting-hint">Signed in as <span id="epic-user"></span>.</span>
           </div>
           <button id="epic-disconnect" class="btn" type="button">Sign out</button>
         </div>
         <div id="epic-signed-out" class="setting" hidden>
           <div class="setting-text">
-            <span class="setting-label">Epic Games <span class="setting-tag">Experimental</span></span>
-            <span id="epic-hint" class="setting-hint">Signs in the way the Epic Games Launcher does. Epic doesn't support this for other apps and could stop it working at any time. The sign-in it keeps, in Windows Credential Manager, gives the same access as the launcher's, so sign out on a PC you share.</span>
+            <span class="setting-label">Epic Games <span class="setting-tag">Experimental</span><span class="info"><button class="info-btn" type="button" aria-label="About Epic Games sign-in" aria-describedby="epic-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><span id="epic-info" class="info-tip" role="tooltip">Signs in the way the Epic Games Launcher does. Epic doesn't support this for other apps and could stop it working at any time. The sign-in it keeps, in Windows Credential Manager, gives the same access as the launcher's, so sign out on a PC you share.</span></span></span>
+            <span id="epic-hint" class="setting-hint">Optional. Unofficial, so it could stop working at any time.</span>
           </div>
           <button id="epic-connect" class="btn" type="button">Sign in</button>
         </div>
         <div id="psn-signed-in" class="setting" hidden>
           <div class="setting-text">
-            <span class="setting-label">PlayStation</span>
-            <span class="setting-hint">Signed in as <span id="psn-user"></span>. Checks for new trophies every few minutes, or when you choose Refresh.</span>
+            <span class="setting-label">PlayStation<span class="info"><button class="info-btn" type="button" aria-label="About PlayStation" aria-describedby="psn-signed-in-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><span id="psn-signed-in-info" class="info-tip" role="tooltip">Checks for new trophies every few minutes, or when you choose Refresh.</span></span></span>
+            <span class="setting-hint">Signed in as <span id="psn-user"></span>.</span>
           </div>
           <button id="psn-disconnect" class="btn" type="button">Sign out</button>
         </div>
         <div id="psn-signed-out" class="setting" hidden>
           <div class="setting-text">
-            <span class="setting-label">PlayStation <span class="setting-tag">Experimental</span></span>
-            <span id="psn-hint" class="setting-hint">Signs in the way the PlayStation App does. Sony doesn't support this for other apps and could stop it working at any time. The sign-in it keeps, in Windows Credential Manager, gives the same access as the PlayStation App's, so sign out on a PC you share.</span>
+            <span class="setting-label">PlayStation <span class="setting-tag">Experimental</span><span class="info"><button class="info-btn" type="button" aria-label="About PlayStation sign-in" aria-describedby="psn-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><span id="psn-info" class="info-tip" role="tooltip">Signs in the way the PlayStation App does. Sony doesn't support this for other apps and could stop it working at any time. The sign-in it keeps, in Windows Credential Manager, gives the same access as the PlayStation App's, so sign out on a PC you share.</span></span></span>
+            <span id="psn-hint" class="setting-hint">Optional. Unofficial, so it could stop working at any time.</span>
           </div>
           <button id="psn-connect" class="btn" type="button">Sign in</button>
         </div>
         <div id="rockstar-signed-in" class="setting" hidden>
           <div class="setting-text">
-            <span class="setting-label">Rockstar Games</span>
-            <span class="setting-hint">Signed in as <span id="rockstar-user"></span>. Checks for new unlocks every half hour, or when you choose Refresh.<span id="rockstar-not-kept" hidden> You didn't choose "Keep me signed in", so you'll need to sign in again after Achievement Shelf or your PC restarts. To stay signed in, sign out and sign in again with it chosen.</span></span>
+            <span class="setting-label">Rockstar Games<span class="info"><button class="info-btn" type="button" aria-label="About Rockstar Games sign-in" aria-describedby="rockstar-signed-in-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><span id="rockstar-signed-in-info" class="info-tip" role="tooltip">Checks for new unlocks every half hour, or when you choose Refresh. If you didn't choose "Keep me signed in", you'll need to sign in again after Achievement Shelf or your PC restarts. To stay signed in, sign out and sign in again with it chosen.</span></span></span>
+            <span class="setting-hint">Signed in as <span id="rockstar-user"></span>.<span id="rockstar-not-kept" hidden> You'll need to sign in again after a restart.</span></span>
           </div>
           <button id="rockstar-disconnect" class="btn" type="button">Sign out</button>
         </div>
         <div id="rockstar-signed-out" class="setting" hidden>
           <div class="setting-text">
-            <span class="setting-label">Rockstar Games <span class="setting-tag">Experimental</span></span>
-            <span id="rockstar-hint" class="setting-hint">Reads your achievements from Social Club the way its website does. Choose "Keep me signed in" when you sign in, or you'll need to sign in again each time Achievement Shelf starts. Rockstar doesn't support this for other apps and could stop it working at any time.</span>
+            <span class="setting-label">Rockstar Games <span class="setting-tag">Experimental</span><span class="info"><button class="info-btn" type="button" aria-label="About Rockstar Games sign-in" aria-describedby="rockstar-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><span id="rockstar-info" class="info-tip" role="tooltip">Reads your achievements from Social Club the way its website does. Choose "Keep me signed in" when you sign in, or you'll need to sign in again each time Achievement Shelf starts. Rockstar doesn't support this for other apps and could stop it working at any time.</span></span></span>
+            <span id="rockstar-hint" class="setting-hint">Optional. Choose "Keep me signed in" when you sign in.</span>
           </div>
           <button id="rockstar-connect" class="btn" type="button">Sign in</button>
         </div>
         <div id="steam-community-signed-in" class="setting" hidden>
           <div class="setting-text">
-            <span class="setting-label">Steam Community</span>
-            <span class="setting-hint">Kept signed in to post shelves to your Steam profile. Signing out also forgets which pictures were posted, so the next post won't replace them.</span>
+            <span class="setting-label">Steam Community<span class="info"><button class="info-btn" type="button" aria-label="About signing out of Steam Community" aria-describedby="steam-community-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><span id="steam-community-info" class="info-tip" role="tooltip">Signing out also forgets which pictures were posted, so the next post won't replace them.</span></span></span>
+            <span class="setting-hint">Kept signed in to post shelves to your Steam profile.</span>
           </div>
           <button id="steam-community-disconnect" class="btn" type="button">Sign out</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="group" aria-labelledby="discord-heading">
+      <div class="group-head">
+        <h2 id="discord-heading" class="divider-card">Discord</h2>
+      </div>
+      <div class="group-body divider-rule">
+        <div class="setting setting-stack">
+          <div class="setting-text">
+            <span class="setting-label"><span id="discord-label">Show on Discord</span><span class="info"><button class="info-btn" type="button" aria-label="About Show on Discord" aria-describedby="discord-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><span id="discord-info" class="info-tip" role="tooltip">Shows the achievement's name, game, icon and rarity, while Discord is running on this PC.</span></span></span>
+            <span class="setting-hint">An achievement in your Discord status.</span>
+          </div>
+          <div id="discord-status" class="seg seg-fill" role="group" aria-labelledby="discord-label" aria-describedby="discord-mode">
+            <button type="button" data-discord="off">Off</button>
+            <button type="button" data-discord="latest">Latest</button>
+            <button type="button" data-discord="chosen">My choice</button>
+            <button type="button" data-discord="slideshow">Slideshow</button>
+          </div>
+          <span id="discord-mode" class="setting-hint" aria-live="polite"></span>
+        </div>
+        <div id="discord-slide-row" class="setting" hidden>
+          <label class="setting-text" for="discord-slide">
+            <span class="setting-label">Change every</span>
+            <span class="setting-hint">How long each trophy stays in your status.</span>
+          </label>
+          <input id="discord-slide" type="range" step="5" />
+          <output id="discord-slide-value" for="discord-slide" class="range-value figure"></output>
+        </div>
+        <div id="discord-choice-row" class="setting" hidden>
+          <span id="discord-choice-icon" class="choice-icon" aria-hidden="true"></span>
+          <div class="setting-text">
+            <span class="setting-label" id="discord-choice-label">Your choice</span>
+            <span id="discord-choice" class="setting-hint"></span>
+          </div>
+          <button id="discord-choose" class="btn" type="button" aria-describedby="discord-choice-label">Choose…</button>
         </div>
       </div>
     </section>

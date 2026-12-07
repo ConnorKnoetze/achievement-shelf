@@ -28,6 +28,10 @@ const CONCURRENT_EMULATOR_GAMES: usize = 2;
 struct Entry {
     checked_at: u64,
     percents: Percents,
+    /// Exophase icon URLs of emulator trophies, keyed by trophy id. `None` in entries saved
+    /// before icons were read, which are asked about again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icons: Option<HashMap<String, String>>,
 }
 
 impl Entry {
@@ -126,7 +130,11 @@ impl RarityCache {
                 .iter()
                 .filter(|a| is_emulator(a))
                 .filter(|a| seen.insert(a.game_key()))
-                .filter(|a| !entries.get(&a.game_key()).is_some_and(|e| e.is_fresh(checked_at, EMULATOR_RETRY_AFTER_SECS)))
+                .filter(|a| {
+                    !entries
+                        .get(&a.game_key())
+                        .is_some_and(|e| e.is_fresh(checked_at, EMULATOR_RETRY_AFTER_SECS) && e.icons.is_some())
+                })
                 .filter_map(|a| {
                     let key = a.game_key();
                     let name = names.get(&key)?.clone();
@@ -141,7 +149,7 @@ impl RarityCache {
                 .cloned()
                 .map(|(key, source, name, trophies)| {
                     let client = client.clone();
-                    tauri::async_runtime::spawn(async move { (key, exophase::fetch_percents(&client, source, &name, &trophies).await) })
+                    tauri::async_runtime::spawn(async move { (key, exophase::fetch_trophies(&client, source, &name, &trophies).await) })
                 })
                 .collect();
             for task in tasks {
@@ -150,9 +158,10 @@ impl RarityCache {
                 let entry = entries.entry(key).or_default();
                 entry.checked_at = checked_at;
                 // A failed request keeps the last good answer.
-                if let Some(percents) = fetched {
-                    if !percents.is_empty() || entry.percents.is_empty() {
-                        entry.percents = percents;
+                if let Some(found) = fetched {
+                    if !found.percents.is_empty() || entry.percents.is_empty() {
+                        entry.percents = found.percents;
+                        entry.icons = Some(found.icons);
                     }
                 }
             }
@@ -166,6 +175,15 @@ impl RarityCache {
         if !stale.is_empty() {
             save_entries(&self.emulator_path, &*entries);
         }
+    }
+}
+
+impl RarityCache {
+    /// The Exophase icon URL of an emulator trophy, once [`RarityCache::fill_emulators`] has
+    /// looked its game up.
+    pub fn emulator_icon(&self, achievement: &Achievement) -> Option<String> {
+        let entries = self.emulator_entries.lock().unwrap();
+        entries.get(&achievement.game_key())?.icons.as_ref()?.get(&achievement.api_name).cloned()
     }
 }
 

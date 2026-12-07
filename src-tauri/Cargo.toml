@@ -24,6 +24,8 @@ sha2 = "0.10"
 getrandom = "0.3"
 zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+# Icon upscaler (src/upscale.rs): its convolutions are matrix products.
+matrixmultiply = "0.3"
 # Animated exports (src/animated.rs): one palette for every frame, written frame by frame.
 gif = "0.14"
 color_quant = "1.1"
@@ -31,6 +33,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 roxmltree = "0.20"
 tauri-plugin-dialog = "2"
 tauri-plugin-window-state = "2"
+discord-rich-presence = "1"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
@@ -72,4 +75,6 @@ miniz_oxide = { opt-level = 3 }
 # Animated exports (src/animated.rs) decode, quantise and encode every frame of a GIF.
 gif = { opt-level = 3 }
 color_quant = { opt-level = 3 }
+# The icon upscaler (src/upscale.rs) is all matrix products.
+matrixmultiply = { opt-level = 3 }
 weezl = { opt-level = 3 }

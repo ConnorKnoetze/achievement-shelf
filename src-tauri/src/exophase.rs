@@ -14,6 +14,8 @@ use crate::steam::rarity::Percents;
 
 const SEARCH_URL: &str = "https://api.exophase.com/public/archive/games";
 const PAGE_PREFIX: &str = "https://www.exophase.com/game/";
+/// Where trophy pages' icons are served from.
+const ICON_PREFIX: &str = "https://m.exophase.com/";
 /// Trophy pages tried per game, for games with regional versions.
 const MAX_CANDIDATES: usize = 3;
 
@@ -34,6 +36,16 @@ struct Award {
     order: u32,
     title: String,
     percent: f32,
+    /// The trophy's icon at its largest size, when the page shows one.
+    icon: Option<String>,
+}
+
+/// What a game's trophy page says about the trophies matched on it, keyed by trophy id.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Trophies {
+    pub percents: Percents,
+    /// Public icon URLs.
+    pub icons: HashMap<String, String>,
 }
 
 /// The search platform and Exophase's platform slug for an emulator.
@@ -52,21 +64,31 @@ fn search_name(name: &str) -> String {
     name.split(|c| matches!(c, '™' | '®' | '©')).collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Percentages for a game's trophies, keyed by trophy id. `trophies` is every trophy the game
-/// has, locked or not, as (id, title). `None` when the request failed, so the caller keeps its
-/// last good answer; empty when Exophase has no matching game.
-pub async fn fetch_percents(client: &reqwest::Client, source: Source, name: &str, trophies: &[(String, String)]) -> Option<Percents> {
-    fetch_percents_on(client, platform(source)?, name, trophies).await
+/// Percentages and icons for a game's trophies. `trophies` is every trophy the game has, locked
+/// or not, as (id, title). `None` when the request failed, so the caller keeps its last good
+/// answer; empty when Exophase has no matching game.
+pub async fn fetch_trophies(client: &reqwest::Client, source: Source, name: &str, trophies: &[(String, String)]) -> Option<Trophies> {
+    fetch_trophies_on(client, platform(source)?, name, trophies).await
 }
 
-/// [`fetch_percents`] for a game on a platform given as Exophase's search platform and platform
-/// slug, such as `("psn", "ps4")` or `("xbox", "xbox-one")`.
+/// Percentages for a game's trophies, keyed by trophy id, for a game on a platform given as
+/// Exophase's search platform and platform slug, such as `("psn", "ps4")` or
+/// `("xbox", "xbox-one")`. As [`fetch_trophies`] otherwise.
 pub async fn fetch_percents_on(
+    client: &reqwest::Client,
+    platform: (&str, &str),
+    name: &str,
+    trophies: &[(String, String)],
+) -> Option<Percents> {
+    fetch_trophies_on(client, platform, name, trophies).await.map(|t| t.percents)
+}
+
+async fn fetch_trophies_on(
     client: &reqwest::Client,
     (search_platform, slug): (&str, &str),
     name: &str,
     trophies: &[(String, String)],
-) -> Option<Percents> {
+) -> Option<Trophies> {
     let payload: Value = client
         .get(SEARCH_URL)
         .query(&[("q", search_name(name).as_str()), ("platform", search_platform)])
@@ -81,11 +103,11 @@ pub async fn fetch_percents_on(
     let playstation = search_platform == "psn";
     for candidate in pick(name, slug, trophies.len(), parse_search(&payload)) {
         let html = client.get(&candidate.awards_url).send().await.ok()?.error_for_status().ok()?.text().await.ok()?;
-        if let Some(percents) = match_awards(trophies, &parse_awards(&html), playstation) {
-            return Some(percents);
+        if let Some(matched) = match_awards(trophies, &parse_awards(&html), playstation) {
+            return Some(matched);
         }
     }
-    Some(Percents::new())
+    Some(Trophies::default())
 }
 
 fn parse_search(payload: &Value) -> Vec<Candidate> {
@@ -130,14 +152,37 @@ fn parse_awards(html: &str) -> Vec<Award> {
             let order = attribute(tag, "data-award-id")?.parse().ok()?;
             let percent: f32 = attribute(tag, "data-average")?.parse().ok()?;
             let block = &block[..block.find("</li>").unwrap_or(block.len())];
+            let icon = award_icon(block);
             let title_at = block.find("award-title")?;
             let anchor = &block[title_at..];
             let start = anchor.find("<a ")?;
             let text_start = start + anchor[start..].find('>')? + 1;
             let text_end = text_start + anchor[text_start..].find("</a>")?;
-            Some(Award { order, title: decode_entities(anchor[text_start..text_end].trim()), percent: percent.clamp(0.0, 100.0) })
+            Some(Award { order, title: decode_entities(anchor[text_start..text_end].trim()), percent: percent.clamp(0.0, 100.0), icon })
         })
         .collect()
+}
+
+/// The icon in an award block: its `award-image` picture, on Exophase's image host, at the
+/// large size rather than the small one the page shows.
+fn award_icon(block: &str) -> Option<String> {
+    block.split("<img ").skip(1).find_map(|img| {
+        // Its tooltip attribute holds markup, so a `>` in quotes doesn't end the tag.
+        let mut quoted = false;
+        let end = img.find(|c| {
+            if c == '"' {
+                quoted = !quoted;
+            }
+            c == '>' && !quoted
+        })?;
+        let tag = &img[..end];
+        if !attribute(tag, "class")?.split_whitespace().any(|c| c == "award-image") {
+            return None;
+        }
+        let src = decode_entities(attribute(tag, "src")?);
+        let safe = src.starts_with(ICON_PREFIX) && !src.contains(['\\', '#', '"']) && src.chars().all(|c| c.is_ascii_graphic());
+        safe.then(|| src.replacen("/awards/s/", "/awards/l/", 1))
+    })
 }
 
 /// The value of `name="…"` in a tag.
@@ -216,35 +261,37 @@ pub(crate) fn decode_entities(text: &str) -> String {
     out
 }
 
-/// Percentages for `trophies` from a page's awards, or `None` when the page is plainly another
-/// version of the game: fewer than half the trophies found by title.
-fn match_awards(trophies: &[(String, String)], awards: &[Award], playstation: bool) -> Option<Percents> {
+/// Percentages and icons for `trophies` from a page's awards, or `None` when the page is
+/// plainly another version of the game: fewer than half the trophies found by title.
+fn match_awards(trophies: &[(String, String)], awards: &[Award], playstation: bool) -> Option<Trophies> {
     if trophies.is_empty() || awards.is_empty() {
         return None;
     }
-    let mut by_title: HashMap<String, Option<f32>> = HashMap::new();
+    let mut by_title: HashMap<String, Option<&Award>> = HashMap::new();
     for award in awards {
         // Two trophies sharing a title can't be told apart by it.
-        by_title.entry(normalize(&award.title)).and_modify(|p| *p = None).or_insert(Some(award.percent));
+        by_title.entry(normalize(&award.title)).and_modify(|a| *a = None).or_insert(Some(award));
     }
-    let mut percents = Percents::new();
+    let mut matched: HashMap<String, &Award> = HashMap::new();
     for (id, title) in trophies {
-        if let Some(Some(percent)) = by_title.get(&normalize(title)) {
-            percents.insert(id.clone(), *percent);
+        if let Some(Some(award)) = by_title.get(&normalize(title)) {
+            matched.insert(id.clone(), award);
         }
     }
-    if percents.len() * 2 < trophies.len() {
+    if matched.len() * 2 < trophies.len() {
         return None;
     }
     // A PlayStation page lists the whole set in trophy id order, from 1 where ids start at 0.
     if playstation && awards.len() == trophies.len() {
-        let by_order: HashMap<u32, f32> = awards.iter().map(|a| (a.order, a.percent)).collect();
+        let by_order: HashMap<u32, &Award> = awards.iter().map(|a| (a.order, a)).collect();
         for (id, _) in trophies {
-            let Some(percent) = id.parse::<u32>().ok().and_then(|n| by_order.get(&(n + 1))) else { continue };
-            percents.entry(id.clone()).or_insert(*percent);
+            let Some(award) = id.parse::<u32>().ok().and_then(|n| by_order.get(&(n + 1))) else { continue };
+            matched.entry(id.clone()).or_insert(award);
         }
     }
-    Some(percents)
+    let percents = matched.iter().map(|(id, a)| (id.clone(), a.percent)).collect();
+    let icons = matched.iter().filter_map(|(id, a)| Some((id.clone(), a.icon.clone()?))).collect();
+    Some(Trophies { percents, icons })
 }
 
 #[cfg(test)]
@@ -257,7 +304,7 @@ mod tests {
     }
 
     fn award(order: u32, title: &str, percent: f32) -> Award {
-        Award { order, title: title.into(), percent }
+        Award { order, title: title.into(), percent, icon: None }
     }
 
     fn trophies(list: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -308,6 +355,25 @@ mod tests {
     }
 
     #[test]
+    fn reads_award_icons_at_the_large_size() {
+        let html = r#"<li class="col-12 award visible" data-award-id="1" data-average="36.11">
+<div class="box image"><img data-tippy-content="<strong>Bloodborne</strong>" class="award-image trophy-image visible" src="https://m.exophase.com/psn/awards/s/30edg3.png?251cbe" width="64" /></div>
+<div class="award-title"><a href="x">Bloodborne</a></div></li>
+<li class="col-12 award visible" data-award-id="2" data-average="45.11">
+<img class="award-image" src="https://evil.example/psn/awards/s/a.png" />
+<div class="award-title"><a href="x">Elsewhere</a></div></li>
+<li class="col-12 award visible" data-award-id="3" data-average="1.5">
+<div class="award-title"><a href="x">No picture</a></div></li>"#;
+        let icons: Vec<Option<String>> = parse_awards(html).into_iter().map(|a| a.icon).collect();
+        assert_eq!(icons, [Some("https://m.exophase.com/psn/awards/l/30edg3.png?251cbe".to_string()), None, None]);
+
+        let local = trophies(&[("0", "Bloodborne"), ("1", "Elsewhere")]);
+        let matched = match_awards(&local, &parse_awards(html), false).unwrap();
+        assert_eq!(matched.icons.len(), 1, "only trophies with an icon");
+        assert_eq!(matched.percents.len(), 2);
+    }
+
+    #[test]
     fn drops_trademark_signs_from_the_search() {
         assert_eq!(search_name("Shadows of the Damned™"), "Shadows of the Damned");
         assert_eq!(search_name("Brand®Game ©  2"), "Brand Game 2");
@@ -323,12 +389,12 @@ mod tests {
     fn matches_trophies_by_title_then_position() {
         let local = trophies(&[("0", "Toughest Soul"), ("1", "Renamed Locally"), ("2", "Knight’s Honor")]);
         let page = [award(1, "Toughest Soul", 26.7), award(2, "World Uniter", 52.7), award(3, "Knight's Honor", 9.5)];
-        let percents = match_awards(&local, &page, true).unwrap();
+        let percents = match_awards(&local, &page, true).unwrap().percents;
         assert_eq!(percents["0"], 26.7);
         assert_eq!(percents["1"], 52.7, "the PlayStation position fallback");
         assert_eq!(percents["2"], 9.5);
 
-        let xbox = match_awards(&local, &page, false).unwrap();
+        let xbox = match_awards(&local, &page, false).unwrap().percents;
         assert!(!xbox.contains_key("1"), "Xbox 360 ids aren't positions");
     }
 
@@ -346,14 +412,15 @@ mod tests {
     fn fetches_from_exophase() {
         let client = reqwest::Client::builder().user_agent("achievement-shelf/0.1").build().unwrap();
         let local = trophies(&[("0", "Toughest Soul Trophy"), ("1", "World Uniter's Trophy")]);
-        let percents = tauri::async_runtime::block_on(fetch_percents(&client, Source::Rpcs3, "Demon's Souls", &local)).unwrap();
-        println!("{percents:?}");
-        assert_eq!(percents.len(), 2);
+        let found = tauri::async_runtime::block_on(fetch_trophies(&client, Source::Rpcs3, "Demon's Souls", &local)).unwrap();
+        println!("{found:?}");
+        assert_eq!(found.percents.len(), 2);
+        assert_eq!(found.icons.len(), 2);
 
         let local = trophies(&[("1", "You Go To Hell")]);
-        let percents = tauri::async_runtime::block_on(fetch_percents(&client, Source::Rpcs3, "Shadows of the Damned™", &local)).unwrap();
-        println!("{percents:?}");
-        assert_eq!(percents.len(), 1);
+        let found = tauri::async_runtime::block_on(fetch_trophies(&client, Source::Rpcs3, "Shadows of the Damned™", &local)).unwrap();
+        println!("{found:?}");
+        assert_eq!(found.percents.len(), 1);
     }
 
     #[test]

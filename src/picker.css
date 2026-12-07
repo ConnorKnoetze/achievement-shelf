@@ -772,7 +772,8 @@ body {
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
 }
 
-#status {
+#status,
+#discord-pick {
   display: flex;
   align-items: center;
   gap: 14px;
@@ -781,11 +782,23 @@ body {
   margin: 10px auto 0;
 }
 
-#status[hidden] {
+#status[hidden],
+#discord-pick[hidden] {
   display: none;
 }
 
+/* Choosing for Discord: a lilac slip says what a click on an achievement does now. */
+#discord-pick {
+  background: var(--divider);
+  color: var(--on-divider);
+}
+
+.bar:has(#discord-pick:not([hidden])) {
+  padding-bottom: 10px;
+}
+
 /* Undo, printed on the slip in its own ink. */
+#discord-pick .link,
 #status .link {
   margin-left: auto;
   color: var(--ink);
@@ -1245,6 +1258,53 @@ body {
   text-transform: uppercase;
 }
 
+.tile-discord {
+  display: none;
+  color: var(--text);
+}
+
+.tile.on-discord .tile-discord {
+  display: grid;
+}
+
+/* Opened by right-clicking an achievement. */
+.tile-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 10px 24px -4px rgba(0, 0, 0, 0.55);
+}
+
+.tile-menu-item {
+  display: block;
+  width: 100%;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tile-menu-item:hover:not(:disabled),
+.tile-menu-item:focus-visible {
+  background: var(--line-strong);
+  outline: none;
+}
+
+.tile-menu-item:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
 .tile-grade .grade-tier,
 .tile-grade .grade-pct {
   display: grid;
@@ -1280,7 +1340,8 @@ body {
     padding: 0 14px;
   }
 
-  #status {
+  #status,
+  #discord-pick {
     width: calc(100% - 28px);
   }
 

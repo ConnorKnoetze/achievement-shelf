@@ -489,8 +489,13 @@ input[type="range"]:focus-visible {
   transition: background 0.15s, color 0.15s;
 }
 
-.seg button:hover:not([aria-pressed="true"]) {
+.seg button:hover:not([aria-pressed="true"], :disabled) {
   color: var(--text);
+}
+
+.seg button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .seg button[aria-pressed="true"] {
