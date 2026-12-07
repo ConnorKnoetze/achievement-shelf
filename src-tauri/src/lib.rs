@@ -32,7 +32,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -55,7 +55,7 @@ use retro::Retro;
 use rockstar::Rockstar;
 use settings::{
     DiscordChoice, DiscordStatus, Settings, Theme, TrophyKey, DEFAULT_UI_SCALE, MAX_LEVELS, MAX_PER_ROW, MAX_SCALE, MAX_UI_SCALE, MIN_PER_ROW, MIN_SCALE,
-    MIN_UI_SCALE, UI_SCALE_STEP, MAX_SLIDE_SECS, MIN_SLIDE_SECS,
+    MIN_UI_SCALE, UI_SCALE_STEP, MAX_SLIDE_SECS, MIN_SLIDE_SECS, RECENT_MINS,
 };
 use steam::SteamPaths;
 use ubisoft::UbisoftPaths;
@@ -496,7 +496,7 @@ async fn banners(
 
 #[tauri::command]
 async fn get_shelf(app: AppHandle, state: State<'_, AppState>) -> Result<Shelf, String> {
-    let (rows, trophy_rows, per_row, recent_capacity, trophy_levels, trophy_full, hidden_games, discord_status, discord_choice, slide_secs) = {
+    let (rows, trophy_rows, per_row, recent_capacity, trophy_levels, trophy_full, hidden_games, discord_status, discord_choice, slide_secs, takeover_for) = {
         let settings = state.settings.lock().unwrap();
         (
             settings.rows,
@@ -506,9 +506,11 @@ async fn get_shelf(app: AppHandle, state: State<'_, AppState>) -> Result<Shelf, 
             settings.shown_trophy_levels(),
             settings.full_trophy_levels(),
             settings.hidden_games.iter().cloned().collect::<HashSet<String>>(),
-            settings.discord,
+            // `None` while the status is off.
+            settings.discord_on.then_some(settings.discord_mode),
             settings.discord_choice.as_ref().map(|c| c.key.clone()),
             settings.slide_secs,
+            settings.discord_recent_override.then(|| Duration::from_secs(settings.discord_recent_mins * 60)),
         )
     };
 
@@ -530,18 +532,25 @@ async fn get_shelf(app: AppHandle, state: State<'_, AppState>) -> Result<Shelf, 
     recent.retain(|a| !hidden_games.contains(&a.game_key()));
     // Taken before the recent levels are cut, so the latest is shown even with no recent levels.
     let mut discord_shown: Vec<Achievement> = match discord_status {
-        DiscordStatus::Off => None,
-        DiscordStatus::Latest => recent.first().cloned(),
-        DiscordStatus::Chosen => chosen_for_discord,
+        None => None,
+        Some(DiscordStatus::Latest) => recent.first().cloned(),
+        Some(DiscordStatus::Chosen) => chosen_for_discord,
         // The trophies' own rarity is filled below, with the rest of the shelf.
-        DiscordStatus::Slideshow => None,
+        Some(DiscordStatus::Slideshow) => None,
     }
     .into_iter()
     .collect();
+    // A new unlock takes over a chosen achievement or a slideshow for a while after it was
+    // unlocked, when the user wants it to, and then the status goes back to what they chose.
+    let takeover_end = |a: &Achievement, period: Duration| UNIX_EPOCH + Duration::from_secs(a.unlocked_at.into()) + period;
+    let mut discord_takeover: Vec<Achievement> = match (discord_status, takeover_for, recent.first()) {
+        (Some(DiscordStatus::Chosen | DiscordStatus::Slideshow), Some(period), Some(a)) if takeover_end(a, period) > SystemTime::now() => vec![a.clone()],
+        _ => Vec::new(),
+    };
     recent.truncate(recent_capacity);
 
     let shown: Vec<&Achievement> = recent.iter().chain(&trophies).collect();
-    let named: Vec<&Achievement> = shown.iter().copied().chain(&discord_shown).collect();
+    let named: Vec<&Achievement> = shown.iter().copied().chain(&discord_shown).chain(&discord_takeover).collect();
     resolve_names(&state, names, &named).await;
     let banners = banners(&state, &covers, &shown).await;
     let shown_games: HashSet<String> = shown.iter().map(|a| a.game_key()).collect();
@@ -553,17 +562,22 @@ async fn get_shelf(app: AppHandle, state: State<'_, AppState>) -> Result<Shelf, 
     state.rarity.fill_emulators(&state.client, &mut trophies, &known_names, &trophy_lists).await;
     state.rarity.fill(&state.client, &mut discord_shown).await;
     state.rarity.fill_emulators(&state.client, &mut discord_shown, &known_names, &trophy_lists).await;
-    let discord_slides = if discord_status == DiscordStatus::Slideshow { &trophies } else { &discord_shown };
+    state.rarity.fill(&state.client, &mut discord_takeover).await;
+    state.rarity.fill_emulators(&state.client, &mut discord_takeover, &known_names, &trophy_lists).await;
+    let discord_slides = if discord_status == Some(DiscordStatus::Slideshow) { &trophies } else { &discord_shown };
+    let discord_presence = |a: &Achievement, latest: bool| {
+        // Emulator saves keep icons only on this PC, so theirs come from Exophase.
+        let icon = icons::icon_url(a.source, &a.game_id, &a.icon).or_else(|| state.rarity.emulator_icon(a));
+        discord::presence(a, &game_name(&state, a), icon, latest)
+    };
+    let takeover = discord_takeover
+        .first()
+        .zip(takeover_for)
+        .map(|(a, period)| (discord_presence(a, true), takeover_end(a, period)));
     state.discord.set(
-        discord_slides
-            .iter()
-            .map(|a| {
-                // Emulator saves keep icons only on this PC, so theirs come from Exophase.
-                let icon = icons::icon_url(a.source, &a.game_id, &a.icon).or_else(|| state.rarity.emulator_icon(a));
-                discord::presence(a, &game_name(&state, a), icon)
-            })
-            .collect(),
+        discord_slides.iter().map(|a| discord_presence(a, discord_status == Some(DiscordStatus::Latest))).collect(),
         Duration::from_secs(slide_secs),
+        takeover,
     );
     let mut trophies = shelf_items(&state, trophies, state.hd_trophy_icons.load(Ordering::Relaxed).then_some(&app)).await.into_iter();
     let trophies = level_sizes.into_iter().map(|size| trophies.by_ref().take(size).collect()).collect();
@@ -1611,11 +1625,16 @@ struct SettingsView {
     scale_is_default: bool,
     on_top: bool,
     autostart: bool,
+    discord_on: bool,
     discord: DiscordStatus,
     discord_choice: Option<DiscordChoice>,
     slide_secs: u64,
     min_slide_secs: u64,
     max_slide_secs: u64,
+    discord_recent_override: bool,
+    discord_recent_mins: u64,
+    /// The times [`SettingsView::discord_recent_mins`] can be, in minutes.
+    recent_mins: Vec<u64>,
     theme: Theme,
     ui_scale: f64,
     min_ui_scale: f64,
@@ -1676,11 +1695,15 @@ fn settings_view(app: &AppHandle) -> SettingsView {
         scale_is_default: settings.scale.is_none(),
         on_top: settings.on_top,
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
-        discord: settings.discord,
+        discord_on: settings.discord_on,
+        discord: settings.discord_mode,
         discord_choice: settings.discord_choice.clone(),
         slide_secs: settings.slide_secs,
         min_slide_secs: MIN_SLIDE_SECS,
         max_slide_secs: MAX_SLIDE_SECS,
+        discord_recent_override: settings.discord_recent_override,
+        discord_recent_mins: settings.discord_recent_mins,
+        recent_mins: RECENT_MINS.to_vec(),
         theme: settings.theme,
         ui_scale: settings.ui_scale,
         min_ui_scale: MIN_UI_SCALE,
@@ -1904,11 +1927,19 @@ fn set_keep_on_top(app: AppHandle, value: bool) -> SettingsView {
     settings_view(&app)
 }
 
-/// Changes what the user's Discord status shows. A chosen achievement can be picked before one
-/// is chosen, which the trophy picker does (`set_discord_choice`): the status stays empty until then.
+/// Turns the user's Discord status on or off.
+#[tauri::command]
+fn set_discord_on(app: AppHandle, state: State<'_, AppState>, on: bool) -> SettingsView {
+    update_discord(&app, &state, |settings| settings.discord_on = on);
+    settings_view(&app)
+}
+
+/// Changes what the user's Discord status shows while it is on. A chosen achievement can be
+/// picked before one is chosen, which the trophy picker does (`set_discord_choice`): the status
+/// stays empty until then.
 #[tauri::command]
 fn set_discord_status(app: AppHandle, state: State<'_, AppState>, status: DiscordStatus) -> SettingsView {
-    update_discord(&app, &state, |settings| settings.discord = status);
+    update_discord(&app, &state, |settings| settings.discord_mode = status);
     settings_view(&app)
 }
 
@@ -1919,12 +1950,23 @@ fn set_discord_slide_secs(app: AppHandle, state: State<'_, AppState>, secs: u64)
     settings_view(&app)
 }
 
+/// Changes whether a new unlock takes over the Discord status for `mins` after it was unlocked.
+#[tauri::command]
+fn set_discord_recent(app: AppHandle, state: State<'_, AppState>, takeover: bool, mins: u64) -> SettingsView {
+    update_discord(&app, &state, |settings| {
+        settings.discord_recent_override = takeover;
+        settings.set_recent_mins(mins);
+    });
+    settings_view(&app)
+}
+
 /// Shows `choice` on Discord from now on.
 #[tauri::command]
 fn set_discord_choice(app: AppHandle, state: State<'_, AppState>, choice: DiscordChoice) {
     update_discord(&app, &state, |settings| {
         settings.discord_choice = Some(choice);
-        settings.discord = DiscordStatus::Chosen;
+        settings.discord_on = true;
+        settings.discord_mode = DiscordStatus::Chosen;
     });
 }
 
@@ -2820,9 +2862,11 @@ pub fn run() {
             set_shelf_scale,
             reset_shelf_scale,
             set_keep_on_top,
+            set_discord_on,
             set_discord_status,
             set_discord_choice,
             set_discord_slide_secs,
+            set_discord_recent,
             set_app_theme,
             set_app_ui_scale,
             step_app_ui_scale,

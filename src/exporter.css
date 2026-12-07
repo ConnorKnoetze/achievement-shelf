@@ -13,9 +13,11 @@ body {
   user-select: auto;
 }
 
+/* The side columns narrow with the window, as a larger UI size makes it, so the bench keeps
+   room for the picture. */
 .ex-app {
   display: grid;
-  grid-template-columns: 250px minmax(0, 1fr) 300px;
+  grid-template-columns: clamp(170px, 21.2vw, 250px) minmax(0, 1fr) clamp(210px, 25.5vw, 300px);
   grid-template-rows: minmax(0, 1fr) auto;
   height: 100%;
 }
@@ -397,6 +399,7 @@ body {
 .ex-options .seg button {
   flex: 1 1 auto;
   justify-content: center;
+  padding: 0 8px;
 }
 
 .ex-custom {
@@ -588,7 +591,7 @@ body {
 .ex-picks {
   flex: 1;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));
   align-content: start;
   gap: 8px;
   min-height: 0;

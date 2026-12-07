@@ -14,11 +14,16 @@ interface SettingsView {
   scaleIsDefault: boolean;
   onTop: boolean;
   autostart: boolean;
+  discordOn: boolean;
   discord: DiscordStatus;
   discordChoice: DiscordChoice | null;
   slideSecs: number;
   minSlideSecs: number;
   maxSlideSecs: number;
+  discordRecentOverride: boolean;
+  discordRecentMins: number;
+  /** The times `discordRecentMins` can be, in minutes. */
+  recentMins: number[];
   theme: Theme;
   uiScale: number;
   minUiScale: number;
@@ -26,7 +31,7 @@ interface SettingsView {
 }
 
 type Theme = "dark" | "light" | "system";
-type DiscordStatus = "off" | "latest" | "chosen" | "slideshow";
+type DiscordStatus = "latest" | "chosen" | "slideshow";
 
 interface DiscordChoice {
   key: { source: string; gameId: string; apiName: string };
@@ -44,6 +49,8 @@ const scaleValueEl = byId<HTMLOutputElement>("scale-value");
 const scaleResetEl = byId<HTMLButtonElement>("scale-reset");
 const onTopEl = byId<HTMLInputElement>("on-top");
 const autostartEl = byId<HTMLInputElement>("autostart");
+const discordOnEl = byId<HTMLInputElement>("discord-on");
+const discordModeRowEl = byId<HTMLDivElement>("discord-mode-row");
 const discordStatusEl = byId<HTMLDivElement>("discord-status");
 const discordChoiceEl = byId<HTMLSpanElement>("discord-choice");
 const discordChoiceIconEl = byId<HTMLSpanElement>("discord-choice-icon");
@@ -52,10 +59,12 @@ const discordChoiceRowEl = byId<HTMLDivElement>("discord-choice-row");
 const discordSlideRowEl = byId<HTMLDivElement>("discord-slide-row");
 const discordSlideEl = byId<HTMLInputElement>("discord-slide");
 const discordSlideValueEl = byId<HTMLOutputElement>("discord-slide-value");
+const discordRecentRowEl = byId<HTMLDivElement>("discord-recent-row");
+const discordRecentOverrideEl = byId<HTMLInputElement>("discord-recent-override");
+const discordRecentMinsEl = byId<HTMLSelectElement>("discord-recent-mins");
 
 /** What each Discord status choice does, shown under the choices. */
 const DISCORD_MODES: Record<DiscordStatus, string> = {
-  off: "Your Discord status is left alone.",
   latest: "Your latest unlock, leaving out hidden games.",
   chosen: "The one achievement you choose.",
   slideshow: "Each trophy on your shelf in turn.",
@@ -134,6 +143,23 @@ const showScale = (scale: number) => showRange(scaleEl, scaleValueEl, scale);
 const showUiScale = (scale: number) => showRange(uiScaleEl, uiScaleValueEl, scale);
 const showSlide = (secs: number) => showRange(discordSlideEl, discordSlideValueEl, secs, `${secs} s`);
 
+/** `mins` as the dropdown words it: "15 minutes", "1 hour", "3 days", "1 week". */
+function periodText(mins: number): string {
+  const [count, unit] =
+    mins % 10080 === 0 ? [mins / 10080, "week"] : mins % 1440 === 0 ? [mins / 1440, "day"] : mins % 60 === 0 ? [mins / 60, "hour"] : [mins, "minute"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+
+function showRecent(takeover: boolean, mins: number, choices: number[]) {
+  const values = choices.map(String);
+  if ([...discordRecentMinsEl.options].map((o) => o.value).join() !== values.join()) {
+    discordRecentMinsEl.replaceChildren(...choices.map((m) => new Option(periodText(m), String(m))));
+  }
+  discordRecentMinsEl.value = String(mins);
+  discordRecentMinsEl.disabled = !takeover;
+  discordRecentOverrideEl.checked = takeover;
+}
+
 function render(view: SettingsView) {
   // Follows Windows' main display, whichever that is; the displays below pin the shelf to one.
   const main = new Option("Follow main display", "");
@@ -150,7 +176,8 @@ function render(view: SettingsView) {
   scaleResetEl.disabled = view.scaleIsDefault;
   onTopEl.checked = view.onTop;
   autostartEl.checked = view.autostart;
-  showDiscord(view.discord, view.discordChoice);
+  showDiscord(view.discordOn, view.discord, view.discordChoice);
+  showRecent(view.discordRecentOverride, view.discordRecentMins, view.recentMins);
   discordSlideEl.min = String(view.minSlideSecs);
   discordSlideEl.max = String(view.maxSlideSecs);
   if (!draggingSlide) {
@@ -167,15 +194,20 @@ function render(view: SettingsView) {
   uiScaleResetEl.disabled = view.uiScale === 1;
 }
 
-function showDiscord(status: DiscordStatus, choice: DiscordChoice | null) {
+function showDiscord(on: boolean, status: DiscordStatus, choice: DiscordChoice | null) {
+  discordOnEl.checked = on;
   for (const button of discordStatusEl.querySelectorAll<HTMLButtonElement>("button")) {
     const value = button.dataset.discord as DiscordStatus;
     button.setAttribute("aria-pressed", String(value === status));
   }
   discordModeEl.textContent = DISCORD_MODES[status];
-  // Each choice's own setting shows only while it is picked.
-  discordChoiceRowEl.hidden = status !== "chosen";
-  discordSlideRowEl.hidden = status !== "slideshow";
+  // The choices and their settings show only while the status is on, and each choice's own
+  // setting only while it is picked.
+  discordModeRowEl.hidden = !on;
+  discordChoiceRowEl.hidden = !on || status !== "chosen";
+  discordSlideRowEl.hidden = !on || status !== "slideshow";
+  // A new unlock can take over only from another choice: Latest shows it anyway.
+  discordRecentRowEl.hidden = !on || status === "latest";
   discordChoiceEl.textContent = choice
     ? `${choice.title} · ${choice.gameName}`
     : "None yet. Use Choose… and click an achievement.";
@@ -273,6 +305,10 @@ uiScaleResetEl.addEventListener("click", () => void call("set_app_ui_scale", { s
 // Saved when let go: each change restarts the trophy shown on Discord.
 discordSlideEl.addEventListener("input", () => showSlide(discordSlideEl.valueAsNumber));
 discordSlideEl.addEventListener("change", () => void call("set_discord_slide_secs", { secs: discordSlideEl.valueAsNumber }));
+const setRecent = () =>
+  void call("set_discord_recent", { takeover: discordRecentOverrideEl.checked, mins: Number(discordRecentMinsEl.value) });
+discordRecentOverrideEl.addEventListener("change", setRecent);
+discordRecentMinsEl.addEventListener("change", setRecent);
 discordSlideEl.addEventListener("pointerdown", () => (draggingSlide = true));
 for (const type of ["pointerup", "pointercancel"]) {
   window.addEventListener(type, () => {
@@ -284,6 +320,7 @@ for (const type of ["pointerup", "pointercancel"]) {
 uiScaleControls();
 onTopEl.addEventListener("change", () => void call("set_keep_on_top", { value: onTopEl.checked }));
 autostartEl.addEventListener("change", () => void call("set_start_with_windows", { value: autostartEl.checked }));
+discordOnEl.addEventListener("change", () => void call("set_discord_on", { on: discordOnEl.checked }));
 for (const button of discordStatusEl.querySelectorAll<HTMLButtonElement>("button")) {
   button.addEventListener("click", () => void call("set_discord_status", { status: button.dataset.discord as DiscordStatus }));
 }

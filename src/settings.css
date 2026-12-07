@@ -57,10 +57,13 @@ h1 {
   border-radius: 8px;
 }
 
+/* When the window is too narrow for a setting's text beside its control, as a larger UI size
+   makes it, the control wraps onto its own line below the text. */
 .setting {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 12px 14px;
 }
 
@@ -76,27 +79,61 @@ h1 {
    across the row, then any note below it. */
 .setting-stack {
   flex-direction: column;
+  flex-wrap: nowrap;
   align-items: stretch;
   gap: 8px;
 }
 
+/* A slider with its value and any reset button, which wrap below the text together. */
+.range-control {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* Shorter, rather than wider than the row, in the narrowest windows. */
+.range-control input[type="range"] {
+  flex: 0 1 124px;
+  min-width: 64px;
+}
+
 .setting-stack .setting-text {
+  flex: none;
   margin-right: 0;
 }
 
-/* Buttons sharing the row's width equally. */
+/* Buttons sharing the row's width equally, but never narrower than their labels. In the
+   narrowest windows a label of two words takes two lines rather than run into the next. */
 .seg-fill button {
   flex: 1 1 0;
   justify-content: center;
-  min-width: 0;
-  padding: 0 8px;
+  min-width: min-content;
+  height: auto;
+  min-height: 26px;
+  padding: 0 2px;
+  line-height: 1.2;
+  text-align: center;
+  white-space: normal;
+}
+
+/* Other segmented controls tighten their buttons where they would be wider than the row. */
+@media (max-width: 271px) {
+  .setting > .seg:not(.seg-fill) button {
+    padding: 0 8px;
+  }
 }
 
 
 /* A sign-in form: its explanation above, then the fields. */
 .account-form {
   flex-direction: column;
+  flex-wrap: nowrap;
   align-items: stretch;
+}
+
+.account-form .setting-text {
+  flex: none;
 }
 
 .account-fields {
@@ -116,6 +153,7 @@ h1 {
 
 .setting-text {
   display: flex;
+  flex: 1 1 112px;
   flex-direction: column;
   gap: 2px;
   margin-right: auto;
@@ -148,6 +186,11 @@ h1 {
 .select {
   flex: none;
   max-width: 190px;
+}
+
+.select:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 /* Reset asks for a second click; armed, it turns into a lilac card. Wide enough for both

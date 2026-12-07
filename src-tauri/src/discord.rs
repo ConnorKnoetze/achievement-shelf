@@ -2,14 +2,20 @@
 //! it on in Settings. Talks to the Discord client running on this PC over its local IPC pipe;
 //! nothing is sent while Discord isn't running.
 //!
-//! The status reads "Playing <game>: <achievement>", in place of the application's name, with
-//! the achievement's description and then its rarity on the lines below. In a slideshow, each
-//! trophy on the shelf takes its turn.
+//! The status reads "Watching <achievement>", in place of the application's name, with the game
+//! and then, in Discord's smaller text, the description on the lines below; the rarity shows when
+//! hovering the icon, or in the description's place when there is none. The latest unlock reads
+//! "Watching Recent Achievement!" instead, with "<game> | <achievement>" and then its rarity below. In a
+//! slideshow, each trophy on the shelf takes its turn. A new unlock can take over the status for
+//! a while after it was unlocked, after which it goes back to what it showed before. The
+//! status's timer counts up from when the achievement was unlocked, when that is known.
+//!
+//! It is a "Watching" activity rather than "Playing", so it reads as something other than a game.
 
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use discord_rich_presence::activity::{Activity, Assets};
+use discord_rich_presence::activity::{Activity, ActivityType, Assets, Timestamps};
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 
 use crate::achievement::{Achievement, Source};
@@ -18,6 +24,9 @@ use crate::achievement::{Achievement, Source};
 /// (discord.com/developers/applications). Its Rich Presence art assets supply [`LOGO`] and the platform badges named by
 /// [`platform`].
 const APPLICATION_ID: &str = "1579284565376106506";
+
+/// Shown in place of the application's name for the latest achievement.
+const RECENT_HEADING: &str = "Recent Achievement!";
 
 /// Art asset shown when an achievement's icon has no public URL Discord can load.
 const LOGO: &str = "logo";
@@ -31,20 +40,23 @@ const MAX_TEXT: usize = 128;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Presence {
-    /// Shown as "Playing …" in place of the application's name.
+    /// Shown as "Watching …" in place of the application's name.
     name: String,
     details: String,
-    /// The rarity. Left out when unknown: Discord refuses empty text.
+    /// The smaller last line. Left out when there is nothing to show: Discord refuses empty text.
     state: Option<String>,
     large_image: String,
     large_text: String,
     small_image: &'static str,
     small_text: &'static str,
+    /// When the achievement was unlocked, in Unix milliseconds: Discord's timer counts up from
+    /// it. Left out when unknown.
+    unlocked_at: Option<i64>,
 }
 
 /// The status for `achievement`, whose game is called `game_name`. `icon_url` is the
-/// achievement icon's public URL, when it has one.
-pub fn presence(achievement: &Achievement, game_name: &str, icon_url: Option<String>) -> Presence {
+/// achievement icon's public URL, when it has one. `latest` marks it as the user's latest unlock.
+pub fn presence(achievement: &Achievement, game_name: &str, icon_url: Option<String>, latest: bool) -> Presence {
     let mut grade = Vec::new();
     if let Some(percent) = achievement.rarity.filter(|p| p.is_finite()) {
         grade.push(format!("Rarity: {} {percent:.1}%", tier_name(percent)));
@@ -53,21 +65,31 @@ pub fn presence(achievement: &Achievement, game_name: &str, icon_url: Option<Str
         grade.push("Platinum".to_string());
     }
     let title = if achievement.title.trim().is_empty() { &achievement.api_name } else { &achievement.title };
-    let name = format!("{}: {}", game_name.trim(), title.trim());
-    let description = if achievement.description.trim().is_empty() {
-        title
+    let grade = (!grade.is_empty()).then(|| grade.join(" · "));
+    let description = achievement.description.trim();
+    // The latest unlock keeps the rarity on its last line; otherwise the description takes it,
+    // and the rarity moves to the icon's hover text.
+    let (name, details, state, hover) = if latest {
+        (RECENT_HEADING.to_string(), format!("{} | {}", game_name.trim(), title.trim()), grade, title.trim().to_string())
+    } else if description.is_empty() {
+        (title.clone(), game_name.trim().to_string(), grade, title.trim().to_string())
     } else {
-        &achievement.description
+        let hover = match &grade {
+            Some(grade) => format!("{} · {grade}", title.trim()),
+            None => title.trim().to_string(),
+        };
+        (title.clone(), game_name.trim().to_string(), Some(description.to_string()), hover)
     };
     let (small_image, small_text) = platform(achievement.source);
     Presence {
         name: clamp(&name),
-        details: clamp(description),
-        state: (!grade.is_empty()).then(|| clamp(&grade.join(" · "))),
+        details: clamp(&details),
+        state: state.map(|s| clamp(&s)),
         large_image: icon_url.unwrap_or_else(|| LOGO.to_string()),
-        large_text: clamp(title),
+        large_text: clamp(&hover),
         small_image,
         small_text,
+        unlocked_at: (achievement.unlocked_at > 0).then(|| i64::from(achievement.unlocked_at) * 1000),
     }
 }
 
@@ -158,27 +180,38 @@ impl Slides {
     }
 }
 
+/// A status shown in place of the others until the time given.
+type Takeover = (Presence, SystemTime);
+/// Statuses to show in turn, how long each is shown, and any takeover.
+type Message = (Vec<Presence>, Duration, Option<Takeover>);
+
 /// Hands statuses to the thread that keeps Discord up to date.
 pub struct DiscordPresence {
-    tx: Sender<(Vec<Presence>, Duration)>,
+    tx: Sender<Message>,
 }
 
 impl DiscordPresence {
     pub fn spawn() -> Self {
-        let (tx, rx) = mpsc::channel::<(Vec<Presence>, Duration)>();
+        let (tx, rx) = mpsc::channel::<Message>();
         std::thread::spawn(move || {
             let mut slides = Slides::default();
+            // What the user chose to show, and a new unlock shown in its place for now.
+            let mut chosen: (Vec<Presence>, Duration) = (Vec::new(), Duration::ZERO);
+            let mut takeover: Option<Takeover> = None;
             let mut shown: Option<Presence> = None;
             let mut client: Option<DiscordIpcClient> = None;
             loop {
                 // Wait only while there is something left to send, so a missing Discord is
-                // looked for again every `RETRY`, or until the next slide is due.
-                let message = if slides.current() != shown.as_ref() {
-                    rx.recv_timeout(RETRY)
-                } else if let Some(next) = slides.next {
-                    rx.recv_timeout(next.saturating_duration_since(Instant::now()))
+                // looked for again every `RETRY`, or until the next slide or the takeover's end is due.
+                let expiry = takeover.as_ref().map(|(_, until)| until.duration_since(SystemTime::now()).unwrap_or_default());
+                let wait = if slides.current() != shown.as_ref() {
+                    Some(RETRY)
                 } else {
-                    rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                    slides.next.map(|next| next.saturating_duration_since(Instant::now()))
+                };
+                let message = match wait.into_iter().chain(expiry).min() {
+                    Some(timeout) => rx.recv_timeout(timeout),
+                    None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 };
                 let mut latest = match message {
                     Ok(list) => Some(list),
@@ -190,9 +223,18 @@ impl DiscordPresence {
                     latest = Some(list);
                 }
                 let now = Instant::now();
-                if let Some((list, interval)) = latest {
-                    slides.replace(list, interval, shown.as_ref(), now);
+                if let Some((list, interval, new_takeover)) = latest {
+                    chosen = (list, interval);
+                    takeover = new_takeover;
                 }
+                if takeover.as_ref().is_some_and(|(_, until)| SystemTime::now() >= *until) {
+                    takeover = None;
+                }
+                let list = match &takeover {
+                    Some((presence, _)) => vec![presence.clone()],
+                    None => chosen.0.clone(),
+                };
+                slides.replace(list, chosen.1, shown.as_ref(), now);
                 // A slide moves on only once the one before it was shown.
                 if slides.current() == shown.as_ref() {
                     slides.advance(now);
@@ -231,9 +273,10 @@ impl DiscordPresence {
     }
 
     /// Shows `slides` in the user's Discord status, each in turn for `interval` when there are
-    /// several, or clears it when there are none.
-    pub fn set(&self, slides: Vec<Presence>, interval: Duration) {
-        let _ = self.tx.send((slides, interval));
+    /// several, or clears it when there are none. A `takeover` is shown in their place until its
+    /// time is up.
+    pub fn set(&self, slides: Vec<Presence>, interval: Duration, takeover: Option<Takeover>) {
+        let _ = self.tx.send((slides, interval, takeover));
     }
 }
 
@@ -244,9 +287,16 @@ fn connect() -> Option<DiscordIpcClient> {
 }
 
 fn activity(presence: &Presence) -> Activity<'_> {
-    let activity = Activity::new().name(presence.name.as_str()).details(presence.details.as_str());
+    let activity = Activity::new()
+        .activity_type(ActivityType::Watching)
+        .name(presence.name.as_str())
+        .details(presence.details.as_str());
     let activity = match &presence.state {
         Some(state) => activity.state(state.as_str()),
+        None => activity,
+    };
+    let activity = match presence.unlocked_at {
+        Some(start) => activity.timestamps(Timestamps::new().start(start)),
         None => activity,
     };
     activity.assets(
@@ -281,14 +331,15 @@ mod tests {
     fn shows_rarity_and_platinum() {
         let mut a = achievement();
         a.platinum = true;
-        let p = presence(&a, "Jump King Game", Some("https://example.com/i.jpg".into()));
-        assert_eq!(p.name, "Jump King Game: Jump King", "in the application's place");
-        assert_eq!(p.details, "Reach the top.");
-        assert_eq!(p.state.as_deref(), Some("Rarity: Epic 4.2% · Platinum"));
-        let p = presence(&a, "Jump King", None);
+        let p = presence(&a, "Jump King Game", Some("https://example.com/i.jpg".into()), false);
+        assert_eq!(p.name, "Jump King", "in the application's place");
+        assert_eq!(p.details, "Jump King Game", "the game on its own line");
+        assert_eq!(p.state.as_deref(), Some("Reach the top."), "the description in the smaller text");
+        assert_eq!(p.large_text, "Jump King · Rarity: Epic 4.2% · Platinum", "the rarity on hover");
+        let p = presence(&a, "Jump King", None, false);
         assert_eq!(p.large_image, LOGO);
         assert_eq!((p.small_image, p.small_text), ("steam", "Steam"));
-        assert_eq!(p.large_text, "Jump King");
+        assert_eq!(p.unlocked_at, Some(1000), "the timer counts from the unlock, in milliseconds");
     }
 
     #[test]
@@ -297,11 +348,24 @@ mod tests {
         a.rarity = None;
         a.description = String::new();
         a.source = Source::Rpcs3;
-        let p = presence(&a, "Demon's Souls", None);
-        assert_eq!(p.name, "Demon's Souls: Jump King");
-        assert_eq!(p.state, None, "no rarity, no last line");
-        assert_eq!(p.details, "Jump King", "the title stands in for a missing description");
+        let p = presence(&a, "Demon's Souls", None, false);
+        assert_eq!(p.name, "Jump King");
+        assert_eq!(p.state, None, "no description or rarity, no last line");
+        assert_eq!(p.details, "Demon's Souls");
+        a.rarity = Some(50.0);
+        let p = presence(&a, "Demon's Souls", None, false);
+        assert_eq!(p.state.as_deref(), Some("Rarity: Common 50.0%"), "the rarity alone without a description");
         assert_eq!(p.small_image, "psn");
+        a.unlocked_at = 0;
+        assert_eq!(presence(&a, "Demon's Souls", None, false).unlocked_at, None, "no unlock time, no timer");
+    }
+
+    #[test]
+    fn latest_unlock_reads_recent_unlock() {
+        let p = presence(&achievement(), "Jump King Game", None, true);
+        assert_eq!(p.name, "Recent Achievement!");
+        assert_eq!(p.details, "Jump King Game | Jump King");
+        assert_eq!(p.state.as_deref(), Some("Rarity: Epic 4.2%"));
     }
 
     #[test]
@@ -317,7 +381,7 @@ mod tests {
         let slide = |title: &str| {
             let mut a = achievement();
             a.title = title.into();
-            presence(&a, "Game", None)
+            presence(&a, "Game", None, false)
         };
         const SLIDE: Duration = Duration::from_secs(20);
         let start = Instant::now();
