@@ -238,6 +238,89 @@ body {
   pointer-events: none;
 }
 
+/* An update waiting to install: a nameplate at the top rail's right end, clear of the
+   section's own nameplate, with a green lamp. It is the shelf's only plate that takes clicks. */
+.update-plate {
+  position: absolute;
+  top: 5px;
+  right: 18px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px 0 5px;
+  border: 0;
+  border-radius: 2px;
+  background: linear-gradient(to bottom, #2c3035, #1b1d21);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 2px 4px rgba(0, 0, 0, 0.5);
+  font-family: var(--grade-face);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #c9ccd1;
+  cursor: pointer;
+}
+.update-plate::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #3fd06c;
+  box-shadow: 0 0 4px #3fd06c;
+  animation: update-lamp 2.4s ease-in-out infinite;
+}
+@keyframes update-lamp {
+  50% {
+    opacity: 0.45;
+    box-shadow: 0 0 1px #3fd06c;
+  }
+}
+.update-plate:hover,
+.update-plate:focus-visible {
+  color: #fff;
+  background: linear-gradient(to bottom, #363b41, #22252a);
+  outline: none;
+}
+/* Printed on the same stock as the add-trophy hint. */
+.update-plate::after {
+  content: attr(data-label);
+  position: absolute;
+  z-index: 10;
+  bottom: calc(100% + 8px);
+  right: -6px;
+  padding: 7px 12px;
+  border-radius: 6px;
+  background: linear-gradient(to bottom, var(--rail-top) 0 1px, #1d2024 1px, var(--rail-face));
+  color: #eef0f2;
+  font: 600 12px/1.4 "Segoe UI", system-ui, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 10px 24px -4px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  translate: 0 4px;
+  pointer-events: none;
+  transition:
+    opacity 0.18s var(--lift),
+    translate 0.22s var(--lift);
+}
+.update-plate:hover::after,
+.update-plate:focus-visible::after {
+  opacity: 1;
+  translate: 0 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .update-plate::before {
+    animation: none;
+  }
+}
+
 /* The brass fades only part way to its dark edge, so the dark ink stays legible on it. */
 .row.trophy .rail-label {
   background: linear-gradient(to bottom, var(--brass-light), color-mix(in srgb, var(--brass-light) 55%, var(--brass-dark)));

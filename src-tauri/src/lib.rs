@@ -19,6 +19,7 @@ mod hello;
 mod icons;
 mod processes;
 mod rarity;
+mod release_notes;
 mod settings;
 mod share;
 mod store;
@@ -27,6 +28,7 @@ mod watch;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -73,6 +75,10 @@ const UPDATE_EVENT: &str = "update-status";
 const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 /// The shortest time the update window shows a check that found nothing.
 const UPDATE_CHECK_MIN_SHOWN: Duration = Duration::from_millis(1200);
+/// How often a running shelf checks for an update after the check it starts with.
+const UPDATE_RECHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// The window that shows what's new, once, after an update installs.
+const NOTES_LABEL: &str = "notes";
 /// Sent with a fresh [`SettingsView`] whenever a setting changes, from the tray or the settings window.
 const SETTINGS_EVENT: &str = "settings-changed";
 /// Width of a shelf holding `per_row` achievements in each row, in CSS pixels.
@@ -128,6 +134,12 @@ struct AppState {
     cleared_trophies: Mutex<Option<Vec<Vec<TrophyKey>>>>,
     /// The game keys the last `hide_game` hid and when, for `undo_hide_game`.
     last_hidden: Mutex<Option<(Vec<String>, Instant)>>,
+    /// What's new in this version, when an update just installed it, for the notes window.
+    release_notes: Mutex<Option<release_notes::ReleaseNotes>>,
+    /// An update found while the shelf runs, until it installs (`offer_update`).
+    available_update: Mutex<Option<AvailableUpdate>>,
+    /// Whether an offered update is downloading or installing.
+    updating: AtomicBool,
 }
 
 impl AppState {
@@ -1443,10 +1455,41 @@ fn open_settings(app: &AppHandle) -> tauri::Result<()> {
     open_window(app, SETTINGS_LABEL, "settings.html", "Achievement Shelf settings", (420.0, 860.0), (380.0, 560.0))
 }
 
+/// Opens the notes window if an update just installed this version and its notes are kept.
+fn show_release_notes(app: &AppHandle) {
+    if app.state::<AppState>().release_notes.lock().unwrap().is_none() {
+        return;
+    }
+    if let Err(e) = open_window(app, NOTES_LABEL, "notes.html", "What's new in Achievement Shelf", (440.0, 520.0), (360.0, 320.0)) {
+        eprintln!("achievement-shelf: could not open the release notes: {e}");
+    }
+}
+
+/// Dev builds only: shows the notes window with made-up notes.
+fn preview_release_notes(app: &AppHandle) {
+    let notes = "### New
+- Drag achievements to reorder them on the shelf.
+- A **bold** word and some `code`.
+
+                 ### Improved
+- The picker opens faster with many games installed.
+
+                 ### Fixed
+- The picker no longer crashes when a game has no achievements.";
+    let version = app.package_info().version.to_string();
+    *app.state::<AppState>().release_notes.lock().unwrap() =
+        Some(release_notes::ReleaseNotes { version, notes: notes.to_owned() });
+    show_release_notes(app);
+}
+
 /// The tray menu's check items, which mirror settings the settings window can also change.
 struct TrayItems {
     on_top: CheckMenuItem<tauri::Wry>,
     autostart: CheckMenuItem<tauri::Wry>,
+    menu: Menu<tauri::Wry>,
+    /// Put at the top of `menu` once an update is offered (`offer_update`).
+    install_update: MenuItem<tauri::Wry>,
+    install_update_shown: AtomicBool,
 }
 
 /// What the settings window shows, and the shelf's levels and their limits for the picker's
@@ -1708,6 +1751,13 @@ fn set_autostart(app: &AppHandle, value: bool) -> Result<(), String> {
     // Shows the real state either way, so a failed change does not leave a wrong check.
     settings_changed(app);
     result.map_err(|e| format!("Could not change Start with Windows: {e}"))
+}
+
+/// What's new in this version, for the notes window. `None` unless an update just installed it
+/// (or a dev build is previewing the window).
+#[tauri::command]
+fn get_release_notes(state: State<'_, AppState>) -> Option<release_notes::ReleaseNotes> {
+    state.release_notes.lock().unwrap().clone()
 }
 
 #[tauri::command]
@@ -1975,7 +2025,10 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
                 eprintln!("achievement-shelf: {e}");
             }
         }
+        "install_update" => install_available_update(app),
         "preview_update" => preview_update_window(app.clone()),
+        "preview_update_offer" => offer_update(app, "0.0.0-preview".into(), None),
+        "preview_notes" => preview_release_notes(app),
         "quit" => app.exit(0),
         _ => {}
     }
@@ -1991,9 +2044,13 @@ fn build_tray(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
     let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
     let autostart = CheckMenuItem::with_id(app, "autostart", "Start with Windows", true, autostart_enabled, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    // Dev builds never check for updates, so this is the way to see the update window.
-    let preview_update = if cfg!(debug_assertions) {
-        Some(MenuItem::with_id(app, "preview_update", "Preview update window", true, None::<&str>)?)
+    // Dev builds never check for updates, so this is the way to see the update and notes windows.
+    let previews = if cfg!(debug_assertions) {
+        Some((
+            MenuItem::with_id(app, "preview_update", "Preview update window", true, None::<&str>)?,
+            MenuItem::with_id(app, "preview_update_offer", "Preview update available", true, None::<&str>)?,
+            MenuItem::with_id(app, "preview_notes", "Preview release notes", true, None::<&str>)?,
+        ))
     } else {
         None
     };
@@ -2012,8 +2069,8 @@ fn build_tray(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
             &PredefinedMenuItem::separator(app)?,
         ],
     )?;
-    if let Some(update) = &preview_update {
-        menu.append_items(&[update, &PredefinedMenuItem::separator(app)?])?;
+    if let Some((update, offer, notes)) = &previews {
+        menu.append_items(&[update, offer, notes, &PredefinedMenuItem::separator(app)?])?;
     }
     menu.append(&quit)?;
 
@@ -2021,7 +2078,8 @@ fn build_tray(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
-    app.manage(TrayItems { on_top, autostart });
+    let install_update = MenuItem::with_id(app, "install_update", "Install update", true, None::<&str>)?;
+    app.manage(TrayItems { on_top, autostart, menu: menu.clone(), install_update, install_update_shown: AtomicBool::new(false) });
     tray.on_menu_event(on_menu_event).build(app)?;
     Ok(())
 }
@@ -2141,9 +2199,15 @@ enum UpdateStatus {
 }
 
 /// Opens the small window that shows the update check, and any update downloading and
-/// installing, centred on the shelf.
-fn open_update_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    let window = WebviewWindowBuilder::new(app, UPDATE_LABEL, WebviewUrl::App("updater.html".into()))
+/// installing, centred on the shelf. Given the `version` already found, it starts out showing
+/// that version downloading rather than the check.
+fn open_update_window(app: &AppHandle, version: Option<&str>) -> tauri::Result<WebviewWindow> {
+    let page = match version {
+        // Semver needs no escaping in a query, except `+`, which would read as a space.
+        Some(version) => format!("updater.html?version={}", version.replace('+', "%2B")),
+        None => "updater.html".into(),
+    };
+    let window = WebviewWindowBuilder::new(app, UPDATE_LABEL, WebviewUrl::App(page.into()))
         .title("Achievement Shelf")
         .inner_size(360.0, 150.0)
         .resizable(false)
@@ -2197,7 +2261,7 @@ fn preview_update_window(app: AppHandle) {
     if app.get_webview_window(UPDATE_LABEL).is_some() {
         return;
     }
-    let window = match open_update_window(&app) {
+    let window = match open_update_window(&app, None) {
         Ok(window) => window,
         Err(e) => return eprintln!("achievement-shelf: could not open the update window: {e}"),
     };
@@ -2228,7 +2292,7 @@ fn spawn_update_check(app: AppHandle) {
     use tauri_plugin_updater::UpdaterExt;
     tauri::async_runtime::spawn(async move {
         let opened = Instant::now();
-        let window = open_update_window(&app)
+        let window = open_update_window(&app, None)
             .map_err(|e| eprintln!("achievement-shelf: could not open the update window: {e}"))
             .ok();
         // Closes the update window and shows the shelf in its place.
@@ -2241,6 +2305,7 @@ fn spawn_update_check(app: AppHandle) {
                     eprintln!("achievement-shelf: could not show the shelf: {e}");
                 }
             }
+            show_release_notes(&app);
         };
 
         // The shelf waits for this check, so it gets a short limit.
@@ -2248,7 +2313,7 @@ fn spawn_update_check(app: AppHandle) {
             Ok(updater) => updater.check().await,
             Err(e) => Err(e),
         };
-        let mut update = match checked {
+        let update = match checked {
             Ok(Some(update)) => update,
             result => {
                 if let Err(e) = result {
@@ -2258,50 +2323,202 @@ fn spawn_update_check(app: AppHandle) {
                 if let Some(rest) = UPDATE_CHECK_MIN_SHOWN.checked_sub(opened.elapsed()) {
                     pause(rest).await;
                 }
-                return finish(window);
+                finish(window);
+                return spawn_update_watch(app.clone());
             }
         };
-        // The limit covers the download too, which can take longer on a slow connection.
-        update.timeout = None;
-        eprintln!("achievement-shelf: installing update {}", update.version);
-        let send = |status: UpdateStatus| {
-            let _ = app.emit_to(UPDATE_LABEL, UPDATE_EVENT, status);
-        };
-
-        // Chunks arrive many times a second; only send whole-percent steps.
-        let version = update.version.clone();
-        let mut downloaded = 0u64;
-        let mut last_step = None;
-        let result = update
-            .download(
-                |chunk, total| {
-                    downloaded += chunk as u64;
-                    let step = total.map(|t| downloaded * 100 / t.max(1)).unwrap_or(downloaded >> 18);
-                    if last_step != Some(step) {
-                        last_step = Some(step);
-                        send(UpdateStatus::Downloading { version: version.clone(), downloaded, total });
-                    }
-                },
-                || send(UpdateStatus::Installing),
-            )
-            .await;
-        let result = match result {
-            Ok(bytes) => {
-                // Lets the window show "Installing" before the installer closes the app.
-                pause(Duration::from_millis(900)).await;
-                update.install(bytes)
-            }
-            Err(e) => Err(e),
-        };
-        if let Err(e) = result {
+        if let Err(e) = download_and_install(&app, update).await {
             eprintln!("achievement-shelf: update failed: {e}");
-            send(UpdateStatus::Failed);
+            let _ = app.emit_to(UPDATE_LABEL, UPDATE_EVENT, UpdateStatus::Failed);
             pause(Duration::from_secs(5)).await;
-            return finish(window);
+            finish(window);
+            return spawn_update_watch(app.clone());
         }
         // Windows exits inside `install`; elsewhere the new version is in place now.
         app.restart();
     });
+}
+
+/// Downloads `update` and installs it, with the update window showing its progress. On
+/// Windows the installer closes the app inside `install`; elsewhere the caller restarts it.
+async fn download_and_install(app: &AppHandle, mut update: tauri_plugin_updater::Update) -> tauri_plugin_updater::Result<()> {
+    // The limit covers the download too, which can take longer on a slow connection.
+    update.timeout = None;
+    eprintln!("achievement-shelf: installing update {}", update.version);
+    let send = |status: UpdateStatus| {
+        let _ = app.emit_to(UPDATE_LABEL, UPDATE_EVENT, status);
+    };
+
+    // Chunks arrive many times a second; only send whole-percent steps.
+    let version = update.version.clone();
+    let mut downloaded = 0u64;
+    let mut last_step = None;
+    let result = update
+        .download(
+            |chunk, total| {
+                downloaded += chunk as u64;
+                let step = total.map(|t| downloaded * 100 / t.max(1)).unwrap_or(downloaded >> 18);
+                if last_step != Some(step) {
+                    last_step = Some(step);
+                    send(UpdateStatus::Downloading { version: version.clone(), downloaded, total });
+                }
+            },
+            || send(UpdateStatus::Installing),
+        )
+        .await;
+    let data_dir = app.state::<AppState>().data_dir.clone();
+    let result = match result {
+        Ok(bytes) => {
+            // Lets the window show "Installing" before the installer closes the app.
+            pause(Duration::from_millis(900)).await;
+            // Saved first: on Windows the installer closes the app inside `install`.
+            release_notes::save(&data_dir, &update.version, update.body.as_deref());
+            update.install(bytes)
+        }
+        Err(e) => Err(e),
+    };
+    if result.is_err() {
+        release_notes::discard(&data_dir);
+    }
+    result
+}
+
+/// A newer version found while the shelf runs, waiting for the user to install it.
+#[derive(Clone)]
+struct AvailableUpdate {
+    version: String,
+    /// `None` for the dev builds' made-up update, which plays the preview window instead.
+    update: Option<tauri_plugin_updater::Update>,
+}
+
+/// Sent to every window with an [`AvailableUpdateView`] when an update is found while the shelf runs.
+const UPDATE_AVAILABLE_EVENT: &str = "update-available";
+
+#[derive(Clone, Serialize)]
+struct AvailableUpdateView {
+    version: String,
+}
+
+/// Checks for updates every [`UPDATE_RECHECK_INTERVAL`] while the shelf runs, and offers what
+/// it finds ([`offer_update`]). The shelf often runs for days, so a release would otherwise wait
+/// for the next start.
+fn spawn_update_watch(app: AppHandle) {
+    use tauri_plugin_updater::UpdaterExt;
+    std::thread::spawn(move || loop {
+        std::thread::sleep(UPDATE_RECHECK_INTERVAL);
+        if app.state::<AppState>().updating.load(Ordering::SeqCst) {
+            continue;
+        }
+        let checked = tauri::async_runtime::block_on(async {
+            app.updater_builder().timeout(UPDATE_CHECK_TIMEOUT).build()?.check().await
+        });
+        match checked {
+            Ok(Some(update)) => offer_update(&app, update.version.clone(), Some(update)),
+            Ok(None) => {}
+            Err(e) => eprintln!("achievement-shelf: update check failed: {e}"),
+        }
+    });
+}
+
+/// Keeps a found update for [`install_available_update`] and shows it: a dot on the tray icon
+/// and an install item at the top of its menu, and an event the shelf and settings show it from.
+fn offer_update(app: &AppHandle, version: String, update: Option<tauri_plugin_updater::Update>) {
+    let state = app.state::<AppState>();
+    let known = state.available_update.lock().unwrap().replace(AvailableUpdate { version: version.clone(), update });
+    if known.is_some_and(|known| known.version == version) {
+        return;
+    }
+    let _ = app.emit(UPDATE_AVAILABLE_EVENT, AvailableUpdateView { version: version.clone() });
+    if let Some(items) = app.try_state::<TrayItems>() {
+        let _ = items.install_update.set_text(format!("Install update v{version}"));
+        if !items.install_update_shown.swap(true, Ordering::SeqCst) {
+            match PredefinedMenuItem::separator(app) {
+                Ok(separator) => {
+                    if let Err(e) = items.menu.insert_items(&[&items.install_update, &separator], 0) {
+                        eprintln!("achievement-shelf: could not add the update to the tray menu: {e}");
+                    }
+                }
+                Err(e) => eprintln!("achievement-shelf: {e}"),
+            }
+        }
+    }
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_tooltip(Some(format!("Achievement Shelf: update v{version} available")));
+        if let Some(icon) = app.default_window_icon() {
+            let _ = tray.set_icon(Some(badged_icon(icon)));
+        }
+    }
+}
+
+/// The app icon with a green dot in its bottom-right corner, for the tray while an update waits.
+fn badged_icon(icon: &tauri::image::Image<'_>) -> tauri::image::Image<'static> {
+    let (width, height) = (icon.width(), icon.height());
+    let mut rgba = icon.rgba().to_vec();
+    let size = width.min(height) as f32;
+    let (cx, cy) = (width as f32 - size * 0.24, height as f32 - size * 0.24);
+    let (dot, ring) = (size * 0.18, size * 0.235);
+    for y in 0..height {
+        for x in 0..width {
+            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            // Coverage of each disc at this pixel, smoothed over one pixel.
+            let ring_cover = (ring + 0.5 - d).clamp(0.0, 1.0);
+            if ring_cover == 0.0 {
+                continue;
+            }
+            let dot_cover = (dot + 0.5 - d).clamp(0.0, 1.0);
+            let i = ((y * width + x) * 4) as usize;
+            let paint = |under: u8, over: u8, cover: f32| (under as f32 + (over as f32 - under as f32) * cover).round() as u8;
+            for (c, (ring_c, dot_c)) in [(0x14, 0x3f), (0x16, 0xd0), (0x1a, 0x6c)].into_iter().enumerate() {
+                let base = paint(rgba[i + c], ring_c, ring_cover);
+                rgba[i + c] = paint(base, dot_c, dot_cover);
+            }
+            rgba[i + 3] = paint(rgba[i + 3], 255, ring_cover);
+        }
+    }
+    tauri::image::Image::new_owned(rgba, width, height)
+}
+
+/// Installs the update [`offer_update`] kept, with the update window showing its progress, and
+/// restarts. If it fails the window says so, closes, and the update stays offered.
+fn install_available_update(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let Some(available) = state.available_update.lock().unwrap().clone() else { return };
+    let Some(update) = available.update else {
+        return preview_update_window(app.clone());
+    };
+    if state.updating.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let window = open_update_window(app, Some(&available.version))
+        .map_err(|e| eprintln!("achievement-shelf: could not open the update window: {e}"))
+        .ok();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = download_and_install(&app, update).await {
+            eprintln!("achievement-shelf: update failed: {e}");
+            let _ = app.emit_to(UPDATE_LABEL, UPDATE_EVENT, UpdateStatus::Failed);
+            pause(Duration::from_secs(5)).await;
+            if let Some(window) = window {
+                let _ = window.close();
+            }
+            app.state::<AppState>().updating.store(false, Ordering::SeqCst);
+            return;
+        }
+        app.restart();
+    });
+}
+
+/// The version of an update found while the shelf runs, for windows opened after it was offered.
+#[tauri::command]
+fn get_available_update(state: State<'_, AppState>) -> Option<String> {
+    state.available_update.lock().unwrap().as_ref().map(|available| available.version.clone())
+}
+
+/// Installs the offered update, from the shelf or settings. Async because building a webview
+/// inside a synchronous command deadlocks WebView2 on Windows (see `open_trophy_picker`).
+#[tauri::command]
+async fn install_update(app: AppHandle) {
+    install_available_update(&app);
 }
 
 pub fn run() {
@@ -2361,6 +2578,7 @@ pub fn run() {
                 let _ = handle.emit(watch::UPDATED_EVENT, ());
             });
             let hit_rect = Arc::new(Mutex::new(None));
+            let notes = release_notes::take(&data_dir, &app.package_info().version.to_string());
 
             // Managed before the window is shown so early front-end calls find the state.
             app.manage(AppState {
@@ -2382,6 +2600,9 @@ pub fn run() {
                 epic,
                 psn,
                 rockstar,
+                release_notes: Mutex::new(notes),
+                available_update: Mutex::default(),
+                updating: AtomicBool::new(false),
             });
             apply_theme(app.handle(), settings.theme);
             let window = app.get_webview_window("main").expect("main window is defined in tauri.conf.json");
@@ -2400,13 +2621,18 @@ pub fn run() {
             migrate_old_autostart(app.handle());
             build_tray(app.handle(), &settings)?;
             watch::spawn(app.handle().clone(), watch_targets(&data_dir));
-            if !cfg!(debug_assertions) {
+            // Release builds show the notes once the update check has shown the shelf.
+            if cfg!(debug_assertions) {
+                show_release_notes(app.handle());
+            } else {
                 spawn_update_check(app.handle().clone());
             }
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_available_update,
+            install_update,
             get_shelf,
             get_unlocked,
             get_icon,
@@ -2441,6 +2667,7 @@ pub fn run() {
             share_drag,
             share_drag_shown,
             get_settings,
+            get_release_notes,
             set_shelf_levels,
             set_shelf_display,
             set_shelf_scale,

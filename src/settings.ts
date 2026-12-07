@@ -37,6 +37,7 @@ const uiScaleValueEl = byId<HTMLOutputElement>("ui-scale-value");
 const uiScaleResetEl = byId<HTMLButtonElement>("ui-scale-reset");
 const statusEl = byId<HTMLParagraphElement>("status");
 const versionEl = byId<HTMLSpanElement>("version");
+const updateEl = byId<HTMLButtonElement>("update");
 const resetEl = byId<HTMLButtonElement>("reset");
 const retroSignedInEl = byId<HTMLDivElement>("retro-signed-in");
 const retroUserEl = byId<HTMLSpanElement>("retro-user");
@@ -421,3 +422,15 @@ invoke<SettingsView>("get_settings").then(render).catch((err) => showStatus(Stri
 getVersion()
   .then((version) => (versionEl.textContent = `v${version}`))
   .catch(() => versionEl.parentElement?.remove());
+
+/** Shows the update found while the shelf runs, ready to install. */
+function offerUpdate(version: string) {
+  updateEl.textContent = `Install v${version}`;
+  updateEl.title = "Installs the update and restarts the shelf";
+  updateEl.hidden = false;
+}
+updateEl.addEventListener("click", () => invoke("install_update").catch(console.error));
+listen<{ version: string }>("update-available", ({ payload }) => offerUpdate(payload.version));
+invoke<string | null>("get_available_update")
+  .then((version) => version && offerUpdate(version))
+  .catch(console.error);

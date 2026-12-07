@@ -499,18 +499,6 @@ body {
   display: none;
 }
 
-.btn-primary {
-  border-color: var(--divider);
-  background: var(--divider);
-  color: var(--on-divider);
-}
-
-.btn-primary:hover:not(:disabled) {
-  border-color: var(--text);
-  background: var(--text);
-  color: var(--ground);
-}
-
 /* ------------------------------------------------------------ Game shelf editor */
 
 .ex-games {
