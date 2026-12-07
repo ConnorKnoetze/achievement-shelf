@@ -35,11 +35,13 @@
             <span class="setting-label">Shelf size</span>
             <span class="setting-hint">At 100%, ten levels reach the top of the screen.</span>
           </label>
-          <input id="scale" type="range" step="0.05" />
-          <output id="scale-value" for="scale" class="range-value figure"></output>
-          <button id="scale-reset" class="icon-btn" type="button" aria-label="Reset shelf size to the default for this screen" title="Reset to default">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.34-5.66M4 4v4h4" /></svg>
-          </button>
+          <span class="range-control">
+            <input id="scale" type="range" step="0.05" />
+            <output id="scale-value" for="scale" class="range-value figure"></output>
+            <button id="scale-reset" class="icon-btn" type="button" aria-label="Reset shelf size to the default for this screen" title="Reset to default">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.34-5.66M4 4v4h4" /></svg>
+            </button>
+          </span>
         </div>
         <label class="setting toggle">
           <span class="setting-text">
@@ -78,11 +80,13 @@
             <span class="setting-label">UI size<span class="info"><button class="info-btn" type="button" aria-label="About UI size" aria-describedby="ui-scale-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><span id="ui-scale-info" class="info-tip" role="tooltip">In any of these windows, Ctrl&nbsp;+ and Ctrl&nbsp;&minus; change it and Ctrl&nbsp;0 resets it.</span></span></span>
             <span class="setting-hint">For these windows.</span>
           </label>
-          <input id="ui-scale" type="range" step="0.05" />
-          <output id="ui-scale-value" for="ui-scale" class="range-value figure"></output>
-          <button id="ui-scale-reset" class="icon-btn" type="button" aria-label="Reset UI size to 100%" title="Reset to 100%">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.34-5.66M4 4v4h4" /></svg>
-          </button>
+          <span class="range-control">
+            <input id="ui-scale" type="range" step="0.05" />
+            <output id="ui-scale-value" for="ui-scale" class="range-value figure"></output>
+            <button id="ui-scale-reset" class="icon-btn" type="button" aria-label="Reset UI size to 100%" title="Reset to 100%">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.34-5.66M4 4v4h4" /></svg>
+            </button>
+          </span>
         </div>
       </div>
     </section>
@@ -182,26 +186,43 @@
         <h2 id="discord-heading" class="divider-card">Discord</h2>
       </div>
       <div class="group-body divider-rule">
-        <div class="setting setting-stack">
-          <div class="setting-text">
+        <div class="setting toggle">
+          <label class="setting-text" for="discord-on">
             <span class="setting-label"><span id="discord-label">Show on Discord</span><span class="info"><button class="info-btn" type="button" aria-label="About Show on Discord" aria-describedby="discord-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><span id="discord-info" class="info-tip" role="tooltip">Shows the achievement's name, game, icon and rarity, while Discord is running on this PC.</span></span></span>
             <span class="setting-hint">An achievement in your Discord status.</span>
+          </label>
+          <input id="discord-on" type="checkbox" role="switch" aria-labelledby="discord-label" />
+        </div>
+        <div id="discord-mode-row" class="setting setting-stack" hidden>
+          <div class="setting-text">
+            <span id="discord-mode-label" class="setting-label">Show</span>
           </div>
-          <div id="discord-status" class="seg seg-fill" role="group" aria-labelledby="discord-label" aria-describedby="discord-mode">
-            <button type="button" data-discord="off">Off</button>
+          <div id="discord-status" class="seg seg-fill" role="group" aria-labelledby="discord-mode-label" aria-describedby="discord-mode">
             <button type="button" data-discord="latest">Latest</button>
             <button type="button" data-discord="chosen">My choice</button>
             <button type="button" data-discord="slideshow">Slideshow</button>
           </div>
           <span id="discord-mode" class="setting-hint" aria-live="polite"></span>
         </div>
+        <div id="discord-recent-row" class="setting toggle" hidden>
+          <label class="setting-text" for="discord-recent-override">
+            <span class="setting-label">Show new unlocks first</span>
+            <span class="setting-hint">A new unlock takes over your status for this long after you earn it.</span>
+          </label>
+          <span class="range-control">
+            <select id="discord-recent-mins" class="select" aria-label="Show a new unlock for"></select>
+            <input id="discord-recent-override" type="checkbox" role="switch" />
+          </span>
+        </div>
         <div id="discord-slide-row" class="setting" hidden>
           <label class="setting-text" for="discord-slide">
             <span class="setting-label">Change every</span>
             <span class="setting-hint">How long each trophy stays in your status.</span>
           </label>
-          <input id="discord-slide" type="range" step="5" />
-          <output id="discord-slide-value" for="discord-slide" class="range-value figure"></output>
+          <span class="range-control">
+            <input id="discord-slide" type="range" step="5" />
+            <output id="discord-slide-value" for="discord-slide" class="range-value figure"></output>
+          </span>
         </div>
         <div id="discord-choice-row" class="setting" hidden>
           <span id="discord-choice-icon" class="choice-icon" aria-hidden="true"></span>

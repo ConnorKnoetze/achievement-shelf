@@ -32,6 +32,10 @@ pub const UI_SCALE_STEP: f64 = 0.05;
 pub const DEFAULT_SLIDE_SECS: u64 = 20;
 pub const MIN_SLIDE_SECS: u64 = 10;
 pub const MAX_SLIDE_SECS: u64 = 120;
+/// Minutes a new unlock can take over the Discord status for. Keep in
+/// step with the `discord-recent-mins` list in `settings.html`.
+pub const RECENT_MINS: [u64; 8] = [15, 60, 180, 360, 720, 1440, 4320, 10080];
+pub const DEFAULT_RECENT_MINS: u64 = 60;
 
 /// Identifies one achievement across games and launchers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,14 +80,12 @@ pub enum Theme {
     System,
 }
 
-/// What the user's Discord status shows.
+/// What the user's Discord status shows while it is on ([`Settings::discord_on`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DiscordStatus {
-    /// Nothing: Achievement Shelf leaves the status alone.
-    #[default]
-    Off,
     /// The latest unlock, leaving out hidden games.
+    #[default]
     Latest,
     /// The achievement the user chose ([`Settings::discord_choice`]).
     Chosen,
@@ -132,18 +134,30 @@ pub struct Settings {
     pub trophy_levels: Vec<Vec<TrophyKey>>,
     /// Games the user hid from the picker, by game key (`source:gameId`).
     pub hidden_games: Vec<String>,
-    /// What the user's Discord status shows.
-    pub discord: DiscordStatus,
+    /// Whether Achievement Shelf sets the user's Discord status; otherwise it leaves it alone.
+    pub discord_on: bool,
+    /// What the user's Discord status shows while it is on. Kept while it is off, so turning it
+    /// on again brings the same choice back.
+    pub discord_mode: DiscordStatus,
     /// The achievement for [`DiscordStatus::Chosen`]. Kept when the status changes, so choosing
     /// it again brings the same achievement back.
     pub discord_choice: Option<DiscordChoice>,
     /// Seconds each trophy is shown for [`DiscordStatus::Slideshow`], from [`MIN_SLIDE_SECS`]
     /// to [`MAX_SLIDE_SECS`].
     pub slide_secs: u64,
+    /// Whether a new unlock takes over [`DiscordStatus::Chosen`] or [`DiscordStatus::Slideshow`]
+    /// for [`Settings::discord_recent_mins`] after it was unlocked.
+    pub discord_recent_override: bool,
+    /// One of [`RECENT_MINS`].
+    pub discord_recent_mins: u64,
     /// The single list older versions saved, which filled the levels in turn. Moved into
     /// `trophy_levels` on load.
     #[serde(skip_serializing)]
     trophies: Vec<TrophyKey>,
+    /// The single choice older versions saved, "off" among the others. Moved into `discord_on`
+    /// and `discord_mode` on load.
+    #[serde(rename = "discord", skip_serializing)]
+    legacy_discord: Option<String>,
 }
 
 impl Default for Settings {
@@ -159,10 +173,14 @@ impl Default for Settings {
             ui_scale: DEFAULT_UI_SCALE,
             trophy_levels: Vec::new(),
             hidden_games: Vec::new(),
-            discord: DiscordStatus::Off,
+            discord_on: false,
+            discord_mode: DiscordStatus::default(),
             discord_choice: None,
             slide_secs: DEFAULT_SLIDE_SECS,
+            discord_recent_override: false,
+            discord_recent_mins: DEFAULT_RECENT_MINS,
             trophies: Vec::new(),
+            legacy_discord: None,
         }
     }
 }
@@ -179,6 +197,11 @@ impl Settings {
         }
         settings.set_ui_scale(settings.ui_scale);
         settings.set_slide_secs(settings.slide_secs);
+        settings.set_recent_mins(settings.discord_recent_mins);
+        if let Some(old) = settings.legacy_discord.take() {
+            settings.discord_on = old != "off";
+            settings.discord_mode = serde_json::from_value(serde_json::Value::String(old)).unwrap_or_default();
+        }
         let legacy = std::mem::take(&mut settings.trophies);
         if settings.trophy_levels.is_empty() {
             settings.trophy_levels = legacy.chunks(settings.per_row).map(<[_]>::to_vec).collect();
@@ -238,6 +261,11 @@ impl Settings {
     /// Sets how long each trophy stays in a Discord slideshow, kept within the limits.
     pub fn set_slide_secs(&mut self, secs: u64) {
         self.slide_secs = secs.clamp(MIN_SLIDE_SECS, MAX_SLIDE_SECS);
+    }
+
+    /// Sets how long a new unlock takes over the Discord status; a time not offered gives the default.
+    pub fn set_recent_mins(&mut self, mins: u64) {
+        self.discord_recent_mins = if RECENT_MINS.contains(&mins) { mins } else { DEFAULT_RECENT_MINS };
     }
 
     /// Rows the window must fit: recent and trophy rows.
@@ -451,18 +479,23 @@ mod tests {
             ui_scale: MAX_UI_SCALE,
             trophy_levels: vec![vec![trophy.clone()]],
             hidden_games: vec!["steam:1".into()],
-            discord: DiscordStatus::Chosen,
+            discord_on: true,
+            discord_mode: DiscordStatus::Chosen,
             discord_choice: Some(DiscordChoice { key: trophy.clone(), title: "Win".into(), game_name: "Game".into(), icon: String::new() }),
             slide_secs: MAX_SLIDE_SECS,
+            discord_recent_override: true,
+            discord_recent_mins: 1440,
             trophies: Vec::new(),
+            legacy_discord: None,
         };
         settings.reset();
         let defaults = Settings::default();
         assert_eq!((settings.rows, settings.trophy_rows, settings.per_row), (defaults.rows, defaults.trophy_rows, defaults.per_row));
         assert_eq!((settings.on_top, settings.display, settings.scale, settings.theme), (false, None, None, Theme::default()));
         assert_eq!(settings.ui_scale, DEFAULT_UI_SCALE);
-        assert_eq!(settings.discord, DiscordStatus::Off);
+        assert_eq!((settings.discord_on, settings.discord_mode), (false, DiscordStatus::Latest));
         assert_eq!(settings.slide_secs, DEFAULT_SLIDE_SECS);
+        assert_eq!((settings.discord_recent_override, settings.discord_recent_mins), (false, DEFAULT_RECENT_MINS));
         assert!(settings.discord_choice.is_some(), "the chosen achievement is kept, like the trophies");
         assert_eq!(settings.trophy_levels, vec![vec![trophy]]);
         assert_eq!(settings.hidden_games, vec!["steam:1".to_string()]);
@@ -548,6 +581,35 @@ mod tests {
         settings.trophy_levels = vec![keys(&["a", "gone", "b"]), keys(&["c"])];
         settings.move_trophies(vec![keys(&["b"]), keys(&["a", "c"])]).unwrap();
         assert_eq!(settings.trophy_levels, vec![keys(&["b", "gone"]), keys(&["a", "c"])]);
+    }
+
+    #[test]
+    fn older_discord_choice_is_split_into_on_and_mode() {
+        let dir = std::env::temp_dir().join(format!("achievement-shelf-discord-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        for (old, on, mode) in [
+            ("off", false, DiscordStatus::Latest),
+            ("latest", true, DiscordStatus::Latest),
+            ("chosen", true, DiscordStatus::Chosen),
+            ("slideshow", true, DiscordStatus::Slideshow),
+        ] {
+            fs::write(&path, format!(r#"{{"discord":"{old}","rows":2}}"#)).unwrap();
+            let settings = Settings::load(&path);
+            assert_eq!((settings.discord_on, settings.discord_mode), (on, mode), "{old}");
+            assert_eq!(settings.rows, 2, "the rest of the settings still load");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recent_mins_are_one_offered() {
+        let mut settings = Settings::default();
+        assert!(!settings.discord_recent_override);
+        settings.set_recent_mins(1440);
+        assert_eq!(settings.discord_recent_mins, 1440);
+        settings.set_recent_mins(7);
+        assert_eq!(settings.discord_recent_mins, DEFAULT_RECENT_MINS);
     }
 
     #[test]
